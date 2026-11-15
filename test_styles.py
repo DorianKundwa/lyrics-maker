@@ -15,7 +15,7 @@ from processor import generate_ass, parse_lyrics, assign_timestamps
 
 # ── Sample data ────────────────────────────────────────────────────────────────
 STYLES = ["classic", "karaoke_bar", "cinematic", "minimal", "bold", "neon",
-          "two_line", "full_lyrics"]
+          "two_line", "full_lyrics", "word_pop", "stacked", "quote", "vhs"]
 
 SAMPLE_LRC = "sample.lrc"
 TOTAL_DUR   = 90.0   # seconds

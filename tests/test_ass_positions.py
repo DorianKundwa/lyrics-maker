@@ -28,26 +28,36 @@ def _dialogue(ass):
     return [line for line in ass.splitlines() if line.startswith("Dialogue:")]
 
 
+def _text_lines(ass):
+    """Dialogue events carrying lyrics, not vector decorations."""
+    return [line for line in _dialogue(ass) if "\\p1" not in line]
+
+
+def _karaoke_times(line):
+    """\k and \kf centisecond durations, in order."""
+    return [int(value) for value in re.findall(r"\\kf?(\d+)", line)]
+
+
 def test_y_offset_moves_every_position_up():
-    line = _dialogue(generate_ass([_segment(y_offset=50)], lyric_style="classic"))[0]
-    assert "\\move(960,505,960,490,0,500)" in line
+    line = _text_lines(generate_ass([_segment(y_offset=50)], lyric_style="classic"))[0]
+    assert "\\pos(960,490)" in line  # the centre row is 540; +y moves up
 
 
 def test_x_offset_shifts_position_right():
-    line = _dialogue(generate_ass([_segment(x_offset=30)], lyric_style="minimal"))[0]
+    line = _text_lines(generate_ass([_segment(x_offset=30)], lyric_style="minimal"))[0]
     assert "\\pos(990,900)" in line
 
 
 def test_two_line_style_shifts_both_rows():
-    lines = _dialogue(generate_ass(
+    lines = _text_lines(generate_ass(
         [_segment(start=1.0, end=2.0, y_offset=40),
          _segment(start=2.0, end=3.0, text="three four")],
         lyric_style="two_line",
     ))
     # The first segment's current line and its "next line" preview both move up
-    # (rows sit at 470 and 552 for this font size, minus the 40 px offset).
-    assert "\\pos(960,430)" in lines[0]
-    assert "\\pos(960,512)" in lines[1]
+    # (rows sit at 500 and 584 for this style, minus the 40 px offset).
+    assert "\\pos(960,460)" in lines[0]
+    assert "\\pos(960,544)" in lines[1]
 
 
 def test_karaoke_is_kept_when_words_still_spell_the_line():
@@ -140,9 +150,8 @@ def test_overlapping_word_intervals_do_not_run_past_the_line():
             {"text": "three", "start": 1.3, "end": 1.4},
         ],
     )
-    line = _dialogue(generate_ass([segment], lyric_style="classic"))[0]
-    durations = [int(value) for value in re.findall(r"\\k(\d+)", line)]
-    assert sum(durations) == 200  # the 1.0-3.0 s line, in centiseconds
+    line = _text_lines(generate_ass([segment], lyric_style="classic"))[0]
+    assert sum(_karaoke_times(line)) == 200  # the 1.0-3.0 s line, in centiseconds
 
 
 def test_character_level_scripts_keep_their_words_together():
@@ -180,8 +189,7 @@ def test_teleprompter_gap_does_not_extend_the_last_word_highlight():
         line for line in _dialogue(ass)
         if line.startswith("Dialogue: 1") and "\\k" in line and "one" in line
     )
-    durations = [int(value) for value in re.findall(r"\\k(\d+)", current)]
-    assert sum(durations) == 200  # 1.0-3.0 s, not the display gap to 6.0 s
+    assert sum(_karaoke_times(current)) == 200  # 1.0-3.0 s, not the gap to 6.0 s
 
 
 def test_gaps_keep_the_previous_word_highlighted():
@@ -194,10 +202,9 @@ def test_gaps_keep_the_previous_word_highlighted():
             {"text": "two", "start": 2.5, "end": 2.8},
         ],
     )
-    line = _dialogue(generate_ass([segment], lyric_style="classic"))[0]
-    durations = [int(value) for value in re.findall(r"\\k(\d+)", line)]
-    assert durations == [150, 50]
-    assert not re.search(r"\{\\k\d+\}\{\\k", line)
+    line = _text_lines(generate_ass([segment], lyric_style="classic"))[0]
+    assert _karaoke_times(line) == [150, 50]
+    assert not re.search(r"\{\\kf?\d+\}\{\\kf", line)
 
 
 # --- Long lines in multi-row styles -----------------------------------------
@@ -252,15 +259,15 @@ def test_fitting_never_shrinks_below_the_floor():
         _segments(huge), lyric_style="two_line", font_size=100,
     ))[0]
     size = int(re.search(r"{\\fs(\d+)", line).group(1))
-    assert size == 51   # 60 % of the 85 px effective size
+    assert size == 54   # 60 % of the 90 px effective size
 
 
 def test_long_line_does_not_move_the_two_line_rows():
-    lines = _dialogue(generate_ass(
+    lines = _text_lines(generate_ass(
         _segments(_LONG_LINE), lyric_style="two_line", font_size=72,
     ))
-    assert "\\pos(960,470)" in lines[0]   # current row stays put
-    assert "\\pos(960,552)" in lines[1]   # preview row keeps its pitch
+    assert "\\pos(960,500)" in lines[0]   # current row stays put
+    assert "\\pos(960,584)" in lines[1]   # preview row keeps its pitch
 
 
 def test_teleprompter_neighbours_are_fitted_from_their_own_text():
