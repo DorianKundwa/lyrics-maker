@@ -95,3 +95,17 @@ def test_a_running_jobs_alignment_is_never_pruned(tmp_path, monkeypatch):
         assert running.exists()
     finally:
         app_module._jobs.pop("job_running", None)
+
+
+def test_invalid_segments_are_rejected_before_they_reach_the_renderer():
+    import app
+
+    assert app._valid_timed_segments([{"start": 1, "end": 2, "text": "ok"}]) is True
+    # An end before its start renders a line that never appears.
+    assert app._valid_timed_segments([{"start": 5, "end": 1, "text": "backwards"}]) is False
+    # The editor always sends text; a segment without it is a broken payload.
+    assert app._valid_timed_segments([{"start": 1, "end": 2}]) is False
+    assert app._valid_timed_segments([{"start": float("nan"), "end": 2, "text": "x"}]) is False
+    assert app._valid_timed_segments([{"start": True, "end": 2, "text": "x"}]) is False
+    assert app._valid_timed_segments("nope") is False
+    assert app._valid_timed_segments([]) is True

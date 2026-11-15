@@ -15,3 +15,5 @@ alignments/
 test_out/
 .freebuff/
 data/jamendo/
+previews/
+data/style_presets.json

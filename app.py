@@ -3,14 +3,18 @@ Lyrics Video Maker — FastAPI Backend
 """
 
 import asyncio
+import hashlib
+import io
 import json
 import math
 import os
 import shutil
 import uuid
 import re
+import threading
 import time
 import zipfile
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
 from urllib.parse import urlparse
@@ -35,11 +39,39 @@ UPLOAD_DIR = BASE_DIR / "uploads"
 OUTPUT_DIR = BASE_DIR / "outputs"
 STATIC_DIR = BASE_DIR / "static"
 YT_DIR     = BASE_DIR / "youtube_downloads"
+PREVIEW_DIR = BASE_DIR / "previews"
 
-for d in (UPLOAD_DIR, OUTPUT_DIR, STATIC_DIR):
+# Bump when the sample script or render settings change: the version is part of
+# the folder name, so a bump makes every older clip identifiable and prunable.
+PREVIEW_VERSION = 1
+_PREVIEW_MAX_FILES = 80
+_PREVIEW_MAX_AGE = 7 * 24 * 60 * 60
+_PREVIEW_TMP_AGE = 60 * 60
+_PREVIEW_MAX_QUEUED = 8
+_PREVIEW_MEDIA_MAX = 8 * 1024 * 1024
+_PREVIEW_MEDIA_FILES = 20
+_PREVIEW_NAME_RE = re.compile(r"^v\d+-[0-9a-f]{20}\.mp4$")
+
+for d in (UPLOAD_DIR, OUTPUT_DIR, STATIC_DIR, PREVIEW_DIR):
     d.mkdir(exist_ok=True)
 
-app = FastAPI(title="Lyrics Video Maker", version="1.0.0")
+@asynccontextmanager
+async def _lifespan(_app):
+    """Kick off the best-effort preview prewarm and cancel it on shutdown."""
+    task = asyncio.create_task(_prewarm_previews())
+    try:
+        yield
+    finally:
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        except Exception:
+            pass
+
+
+app = FastAPI(title="Lyrics Video Maker", version="1.0.0", lifespan=_lifespan)
 
 
 @app.middleware("http")
@@ -75,6 +107,9 @@ ALIGNMENT_RETENTION_SECONDS = 7 * 24 * 60 * 60
 RESUMABLE_RETENTION_SECONDS = 7 * 24 * 60 * 60
 # Finished entries stay in the history panel and the persisted store this long.
 JOB_RECORD_RETENTION_SECONDS = 30 * 24 * 60 * 60
+# Re-render status records are tiny but were never dropped, so the dict grew for
+# the life of the process. Finished records go an hour after they finish.
+RERENDER_RETENTION_SECONDS = 60 * 60
 
 _rerender_jobs: dict[str, dict] = {}
 
@@ -240,6 +275,7 @@ def _save_alignment_for_editor(
     upcoming_color: str = "#FF0000",
     sung_color: str = "#FFFFFF",
     lyric_style: str = "classic",
+    style_options: Optional[dict] = None,
     timed: Optional[list] = None,
 ) -> None:
     """
@@ -292,6 +328,7 @@ def _save_alignment_for_editor(
         "upcoming_color": upcoming_color,
         "sung_color":     sung_color,
         "lyric_style":    lyric_style,
+        "style_options":  style_options or {},
         "audio_path":     str(audio_dest),
         "bg_path":        str(bg_dest),
         "out_dir":        str(out_dir),
@@ -319,60 +356,512 @@ def editor():
     return FileResponse(STATIC_DIR / "editor.html")
 
 
+@app.get("/api/style_specs")
+def style_specs():
+    """Style catalogue + fine-tune options; the picker builds both from this."""
+    return JSONResponse(
+        proc.style_specs_payload(),
+        headers={"Cache-Control": "private, max-age=300"},
+    )
+
+
+# ─── Style presets (single-user, stored next to the app) ────────────────────
+
+PRESETS_FILE = BASE_DIR / "data" / "style_presets.json"
+_PRESETS_MAX = 50
+
+
+def _load_style_presets() -> list:
+    try:
+        data = json.loads(PRESETS_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    presets = data.get("presets") if isinstance(data, dict) else data
+    if not isinstance(presets, list):
+        return []
+    return [item for item in presets if isinstance(item, dict) and item.get("id")]
+
+
+def _save_style_presets(presets: list) -> None:
+    """Atomic write: a crash mid-save must not lose every saved preset."""
+    PRESETS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = PRESETS_FILE.with_name(f"{PRESETS_FILE.name}.{uuid.uuid4().hex[:8]}.tmp")
+    try:
+        tmp.write_text(json.dumps({"version": 1, "presets": presets}, indent=2,
+                                  ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, PRESETS_FILE)
+    finally:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+
+
+def _preset_name(value) -> str:
+    text = re.sub(r"[\x00-\x1f\x7f]", " ", str(value or "")).strip()
+    return text[:40]
+
+
+def _preset_values(body: dict) -> dict:
+    """Validate and sanitise one preset payload. Raises ValueError."""
+    style_id = str(body.get("style_id") or body.get("lyric_style") or "classic")
+    if style_id not in proc.STYLE_SPECS:
+        raise ValueError("Unknown lyric style.")
+    name = _preset_name(body.get("name"))
+    if not name:
+        raise ValueError("Give the preset a name.")
+    try:
+        size = int(body.get("font_size") or 72)
+    except (TypeError, ValueError):
+        size = 72
+    return {
+        "name": name,
+        "style_id": style_id,
+        "style_options": proc.parse_style_options(style_id, body.get("style_options")),
+        "font_name": _safe_preview_font(body.get("font_name")),
+        "font_size": max(10, min(150, size)),
+        "active_color": _safe_preview_colour(body.get("active_color"), "#FFFFFF"),
+        "upcoming_color": _safe_preview_colour(body.get("upcoming_color"), "#FF0000"),
+        "sung_color": _safe_preview_colour(body.get("sung_color"), "#FFFFFF"),
+    }
+
+
+@app.get("/api/style_presets")
+def list_style_presets():
+    return {"presets": _load_style_presets()}
+
+
+@app.post("/api/style_presets")
+async def create_style_preset(request: Request):
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "Expected a JSON object."}, status_code=400)
+    try:
+        values = _preset_values(body)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+    presets = _load_style_presets()
+    if len(presets) >= _PRESETS_MAX:
+        return JSONResponse(
+            {"error": f"Keep at most {_PRESETS_MAX} presets — delete one first."},
+            status_code=409,
+        )
+    preset = {"id": uuid.uuid4().hex[:8], **values, "created_at": time.time()}
+    presets.append(preset)
+    try:
+        _save_style_presets(presets)
+    except OSError as exc:
+        return JSONResponse({"error": f"Could not save the preset: {exc}"}, status_code=500)
+    return preset
+
+
+@app.patch("/api/style_presets/{preset_id}")
+async def rename_style_preset(preset_id: str, request: Request):
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
+    name = _preset_name(body.get("name") if isinstance(body, dict) else "")
+    if not name:
+        return JSONResponse({"error": "Give the preset a name."}, status_code=400)
+    presets = _load_style_presets()
+    for preset in presets:
+        if preset.get("id") == preset_id:
+            preset["name"] = name
+            try:
+                _save_style_presets(presets)
+            except OSError as exc:
+                return JSONResponse({"error": f"Could not save: {exc}"}, status_code=500)
+            return preset
+    return JSONResponse({"error": "Preset not found."}, status_code=404)
+
+
+@app.delete("/api/style_presets/{preset_id}")
+def delete_style_preset(preset_id: str):
+    presets = _load_style_presets()
+    kept = [preset for preset in presets if preset.get("id") != preset_id]
+    if len(kept) == len(presets):
+        return JSONResponse({"error": "Preset not found."}, status_code=404)
+    try:
+        _save_style_presets(kept)
+    except OSError as exc:
+        return JSONResponse({"error": f"Could not save: {exc}"}, status_code=500)
+    return {"deleted": preset_id}
+
+
+def _preview_payload(body: dict):
+    """Validate a preview request and build its cache payload.
+
+    Shared by the endpoint and the startup prewarm so both hash the same
+    defaults. Raises ValueError with a user-facing message.
+    """
+    style_id = str(body.get("lyric_style") or "classic")
+    if style_id not in proc.STYLE_SPECS:
+        style_id = "classic"
+    options = proc.parse_style_options(style_id, body.get("style_options"))
+
+    try:
+        size = int(body.get("font_size") or 72)
+    except (TypeError, ValueError):
+        size = 72
+    size = max(10, min(150, size))
+
+    payload = {
+        "style": style_id,
+        "font": _safe_preview_font(body.get("font_name")),
+        "size": size,
+        "active": _safe_preview_colour(body.get("active_color"), "#FFFFFF"),
+        "upcoming": _safe_preview_colour(body.get("upcoming_color"), "#FF0000"),
+        "sung": _safe_preview_colour(body.get("sung_color"), "#FFFFFF"),
+        "highlight": bool(body.get("word_highlight", True)),
+        "options": options,
+    }
+
+    media_hash = str(body.get("media_hash") or "").strip().lower()
+    media_path = None
+    if media_hash:
+        if not re.fullmatch(r"[0-9a-f]{12}", media_hash):
+            raise ValueError("Unknown background image.")
+        media_path = _preview_media_dir() / f"{media_hash}.jpg"
+        if not media_path.is_file():
+            raise ValueError("Unknown background image.")
+        payload["media"] = media_hash
+    else:
+        payload["media"] = "default"
+
+    return payload, style_id, options, size, media_path
+
+
+@app.post("/api/style_preview/media")
+async def upload_style_preview_media(file: UploadFile = File(...)):
+    """Store a user backdrop (content-addressed) for sample renders."""
+    data = await file.read(_PREVIEW_MEDIA_MAX + 1)
+    if len(data) > _PREVIEW_MEDIA_MAX:
+        return JSONResponse({"error": "That image is too large (8 MB max)."}, status_code=413)
+    try:
+        from PIL import Image, ImageOps
+        with Image.open(io.BytesIO(data)) as raw:
+            image = ImageOps.exif_transpose(raw).convert("RGB")
+        image = ImageOps.fit(image, (1920, 1080), method=Image.LANCZOS)
+    except Exception:
+        return JSONResponse({"error": "That file is not a readable image."}, status_code=400)
+
+    digest = hashlib.sha1(data).hexdigest()[:12]
+    folder = _preview_media_dir()
+    path = folder / f"{digest}.jpg"
+    if not path.is_file():
+        tmp = folder / f"{digest}.{uuid.uuid4().hex[:8]}.jpg"
+        try:
+            image.save(tmp, "JPEG", quality=88)
+            os.replace(tmp, path)
+        finally:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+    return {"hash": digest}
+
+
+@app.post("/api/style_preview")
+async def create_style_preview(request: Request):
+    """Render (or reuse) a short sample clip for one style and its tweaks.
+
+    The cache key covers every input that affects the picture, so switching
+    back to a style you already tried returns the existing file immediately.
+    """
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "Expected a JSON object."}, status_code=400)
+
+    try:
+        payload, style_id, options, size, media_path = _preview_payload(body)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+    global _preview_waiting, _preview_pruned
+
+    key = _style_preview_key(payload)
+    filename = f"v{PREVIEW_VERSION}-{key}.mp4"
+    path = _preview_dir() / filename
+    url = f"/api/style_preview/{filename}"
+
+    if _preview_clip_ok(path):
+        return {"url": url, "cached": True}
+
+    if not _preview_pruned:
+        _preview_pruned = True
+        _prune_style_previews()
+
+    if _preview_waiting >= _PREVIEW_MAX_QUEUED:
+        return JSONResponse(
+            {"error": "Too many previews queued. Try again in a moment."},
+            status_code=429,
+        )
+
+    _preview_waiting += 1
+    try:
+        # One render per key: a double-click or two slow sliders cannot race on
+        # the same output file. The lock is dropped again once nobody needs it.
+        lock = _preview_locks.setdefault(key, asyncio.Lock())
+        lock._preview_waiters = getattr(lock, "_preview_waiters", 0) + 1
+        try:
+            async with lock:
+                if _preview_clip_ok(path):
+                    return {"url": url, "cached": True}
+                bg = media_path or _preview_assets()
+                tmp_path = _preview_tmp_dir() / f"{key}.{uuid.uuid4().hex[:8]}.mp4"
+                loop = asyncio.get_running_loop()
+                try:
+                    async with _get_preview_gate():
+                        await loop.run_in_executor(
+                            None,
+                            lambda: proc.render_style_preview(
+                                bg, tmp_path,
+                                lyric_style=style_id,
+                                font_name=payload["font"],
+                                font_size=size,
+                                active_color=payload["active"],
+                                upcoming_color=payload["upcoming"],
+                                sung_color=payload["sung"],
+                                word_highlight=payload["highlight"],
+                                style_options=options,
+                            ),
+                        )
+                    # Publish only a finished render, so a timeout or a killed
+                    # ffmpeg never leaves a partial clip answering cache hits.
+                    os.replace(tmp_path, path)
+                except Exception as exc:
+                    print(f"[previews] render failed: {exc}")
+                    return JSONResponse({"error": "Preview render failed."}, status_code=500)
+                finally:
+                    try:
+                        tmp_path.unlink()
+                    except OSError:
+                        pass
+                _prune_style_previews()
+        finally:
+            lock._preview_waiters -= 1
+            if (lock._preview_waiters <= 0 and not lock.locked()
+                    and _preview_locks.get(key) is lock):
+                _preview_locks.pop(key, None)
+    finally:
+        _preview_waiting -= 1
+
+    return {"url": url, "cached": False}
+
+
+@app.get("/api/style_preview/{filename}")
+def style_preview_file(filename: str):
+    """Serve a cached sample. Keys are content hashes, so these never change."""
+    if not _PREVIEW_NAME_RE.match(filename):
+        return JSONResponse({"error": "Not found"}, status_code=404)
+    path = _preview_dir() / filename
+    if not _preview_clip_ok(path):
+        return JSONResponse({"error": "Not found"}, status_code=404)
+    return FileResponse(
+        str(path),
+        media_type="video/mp4",
+        headers={"Cache-Control": "public, max-age=604800, immutable"},
+    )
+
+
+# ─── Prewarm the default samples ───────────────────────────────────────────
+
+async def _prewarm_previews() -> None:
+    """Render the default sample for every style once, in the background.
+
+    Best-effort: it waits for the app to settle, gives up as soon as a real job
+    is waiting, and never raises into the startup task. Set PREVIEW_PREWARM=0
+    to turn it off.
+    """
+    if os.getenv("PREVIEW_PREWARM", "1").strip().lower() in ("0", "false", "off", "no"):
+        return
+    await asyncio.sleep(5)
+    loop = asyncio.get_running_loop()
+
+    for style_id, style in proc.STYLE_SPECS.items():
+        try:
+            if any(job.get("status") in ("queued", "running")
+                   for job in list(_jobs.values())):
+                return
+            body = {
+                "lyric_style": style_id,
+                "font_name": style.preferred_font or style.font,
+                "font_size": 72,
+                "active_color": "#FFFFFF",
+                "upcoming_color": "#FF0000",
+                "sung_color": "#FFFFFF",
+                "word_highlight": True,
+                "style_options": {},
+            }
+            payload, _, options, size, _media = _preview_payload(body)
+            key = _style_preview_key(payload)
+            path = _preview_dir() / f"v{PREVIEW_VERSION}-{key}.mp4"
+            if _preview_clip_ok(path):
+                continue
+            bg = _preview_assets()
+            tmp_path = _preview_tmp_dir() / f"{key}.{uuid.uuid4().hex[:8]}.mp4"
+            try:
+                async with _get_preview_gate():
+                    await loop.run_in_executor(
+                        None,
+                        lambda: proc.render_style_preview(
+                            bg, tmp_path,
+                            lyric_style=style_id,
+                            font_name=payload["font"],
+                            font_size=size,
+                            active_color=payload["active"],
+                            upcoming_color=payload["upcoming"],
+                            sung_color=payload["sung"],
+                            word_highlight=payload["highlight"],
+                            style_options=options,
+                        ),
+                    )
+                os.replace(tmp_path, path)
+            finally:
+                try:
+                    tmp_path.unlink()
+                except OSError:
+                    pass
+        except Exception as exc:
+            print(f"[previews] prewarm {style_id} failed: {exc}")
+
+
+
 # ─── Upload & Process ────────────────────────────────────────────────────────
 
-async def _save(upload: UploadFile, dest: Path) -> Path:
+def _copy_upload(upload: UploadFile, dest: Path) -> None:
+    """Copy an upload's spooled body to `dest`, enforcing the size cap."""
     max_size = 500 * 1024 * 1024 # 500 MB
-    bytes_read = 0
+    written = 0
+    source = upload.file
+    try:
+        source.seek(0)
+    except Exception:
+        pass
     with open(dest, "wb") as f:
-        while chunk := await upload.read(1024 * 256):
-            bytes_read += len(chunk)
-            if bytes_read > max_size:
+        while chunk := source.read(1024 * 1024):
+            written += len(chunk)
+            if written > max_size:
                 raise ValueError("File exceeds maximum allowed size (500MB).")
             f.write(chunk)
+
+
+async def _save(upload: UploadFile, dest: Path) -> Path:
+    """Save one upload without blocking the event loop.
+
+    Starlette has already spooled the multipart body, so this is plain file IO.
+    A 500 MB upload used to stall polling and every other job while it was
+    written on the loop.
+    """
+    loop = asyncio.get_running_loop()
+    await loop.run_in_executor(None, _copy_upload, upload, dest)
     return dest
 
 
 # How many songs may render at the same time. Each song holds one slot for its
 # whole pipeline, so this is also the batch's real parallelism.
 DEFAULT_JOB_SLOTS = 3
+MIN_JOB_SLOTS = 1
+MAX_JOB_SLOTS = 4
+
+# The panel can change the slot count while the server runs; the choice is saved
+# here so a restart keeps it. LYRIC_JOB_CONCURRENCY stays the default, and other
+# modules (FFmpeg's thread budget) read the same variable.
+SETTINGS_STORE = ALIGN_DIR / "_settings.json"
 
 
 def _job_concurrency() -> int:
     """Job slots from LYRIC_JOB_CONCURRENCY (default 3), clamped to 1-4."""
     try:
-        return max(1, min(4, int(os.environ.get("LYRIC_JOB_CONCURRENCY", str(DEFAULT_JOB_SLOTS)))))
+        raw = os.environ.get("LYRIC_JOB_CONCURRENCY", str(DEFAULT_JOB_SLOTS))
+        return max(MIN_JOB_SLOTS, min(MAX_JOB_SLOTS, int(raw)))
     except ValueError:
         return DEFAULT_JOB_SLOTS
 
 
-_semaphore: Optional[asyncio.Semaphore] = None
+def _load_settings() -> None:
+    """Apply the slot count saved from the panel, if there is one."""
+    try:
+        data = json.loads(SETTINGS_STORE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    slots = data.get("job_slots") if isinstance(data, dict) else None
+    if isinstance(slots, int) and MIN_JOB_SLOTS <= slots <= MAX_JOB_SLOTS:
+        os.environ["LYRIC_JOB_CONCURRENCY"] = str(slots)
 
 
-def _get_semaphore() -> asyncio.Semaphore:
-    # Created on first use from inside the running event loop. Creating it at
-    # import time can bind it to the wrong loop on Python 3.9.
-    global _semaphore
-    if _semaphore is None:
-        _semaphore = asyncio.Semaphore(_job_concurrency())
-    return _semaphore
+def _save_settings(slots: int) -> None:
+    try:
+        tmp = SETTINGS_STORE.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"job_slots": slots}, indent=2), encoding="utf-8")
+        tmp.replace(SETTINGS_STORE)
+    except OSError:
+        import traceback
+        traceback.print_exc()
 
 
-_slot_ids: Optional[asyncio.Queue] = None
+_load_settings()
 
 
-def _get_slot_ids() -> asyncio.Queue:
-    """Queue of slot numbers 1..N so a running song can name its slot.
+class _SlotGate:
+    """Resizable limit on how many songs render at once.
 
-    The semaphore decides how many songs run; this only labels which of the
-    visible slots each one occupies, for the concurrent-jobs board.
+    asyncio.Semaphore cannot change capacity, and the panel can change the slot
+    count while songs are already rendering: raising it wakes queued songs at
+    once, lowering it lets the running ones finish and admits new work only
+    below the new count. Each running song also gets a slot number (1, 2, 3…)
+    so the concurrent-jobs board can name the row it occupies.
     """
-    global _slot_ids
-    if _slot_ids is None:
-        _slot_ids = asyncio.Queue()
-        for slot in range(1, _job_concurrency() + 1):
-            _slot_ids.put_nowait(slot)
-    return _slot_ids
+
+    def __init__(self) -> None:
+        self._cond = asyncio.Condition()
+        self.active = 0
+        self._used: set[int] = set()
+
+    async def acquire(self) -> int:
+        async with self._cond:
+            while self.active >= _job_concurrency():
+                await self._cond.wait()
+            slot = 1
+            while slot in self._used:
+                slot += 1
+            self._used.add(slot)
+            self.active += 1
+            return slot
+
+    async def release(self, slot: int) -> None:
+        async with self._cond:
+            self._used.discard(slot)
+            self.active = max(0, self.active - 1)
+            self._cond.notify_all()
+
+    async def capacity_changed(self) -> None:
+        """Wake waiting songs after the limit grew (or shrank)."""
+        async with self._cond:
+            self._cond.notify_all()
+
+
+_gate: Optional[_SlotGate] = None
+_gate_loop: Optional[asyncio.AbstractEventLoop] = None
+
+
+def _get_gate() -> _SlotGate:
+    # Built inside the running loop: a Condition created at import can bind to
+    # the wrong loop. A different loop (tests) starts a fresh gate.
+    global _gate, _gate_loop
+    loop = asyncio.get_running_loop()
+    if _gate is None or _gate_loop is not loop:
+        _gate = _SlotGate()
+        _gate_loop = loop
+    return _gate
 
 
 # Strong references to the running job tasks, so they are not garbage
@@ -381,7 +870,7 @@ _job_tasks: set[asyncio.Task] = set()
 
 
 def _schedule_job(job_id: str, **params) -> None:
-    """Run a queued job as its own task, letting the semaphore do the scheduling.
+    """Run a queued job as its own task, letting the slot gate schedule it.
 
     Starlette awaits BackgroundTasks one after another, so a batch queued that
     way would run song by song and never use the second job slot.
@@ -389,6 +878,17 @@ def _schedule_job(job_id: str, **params) -> None:
     task = asyncio.create_task(_run_job(job_id, **params))
     _job_tasks.add(task)
     task.add_done_callback(_job_tasks.discard)
+
+
+def _existing_outputs(job: dict) -> list[str]:
+    """Which rendered files of a finished job still exist on disk."""
+    files = job.get("files") or {}
+    if not isinstance(files, dict):
+        return []
+    return [
+        key for key in ("lyrics_video", "instrumental", "thumbnail")
+        if files.get(key) and Path(str(files[key])).exists()
+    ]
 
 
 def _job_timestamp(job: dict) -> float:
@@ -415,6 +915,11 @@ def _prune_job_records(now: float) -> bool:
     for jid, job in _jobs.items():
         if job.get("status") in ("queued", "running") or job.get("resumable"):
             continue
+        # A finished job whose outputs are all gone has nothing left to download
+        # or edit, so keeping its record only fills the history with dead cards.
+        if job.get("status") == "complete" and not _existing_outputs(job):
+            stale.append(jid)
+            continue
         stamped = _job_timestamp(job)
         # A record with no usable timestamp at all is kept: better a stale entry
         # in the history panel than deleting a job whose times could not be read.
@@ -423,6 +928,20 @@ def _prune_job_records(now: float) -> bool:
     for jid in stale:
         _jobs.pop(jid, None)
     return bool(stale)
+
+
+def _prune_rerender_jobs(now: float) -> None:
+    """Drop finished re-render records, and any whose video has disappeared."""
+    for rerender_id, job in list(_rerender_jobs.items()):
+        if job.get("status") in ("queued", "running"):
+            continue
+        path = job.get("output_path")
+        if path and not Path(path).exists():
+            _rerender_jobs.pop(rerender_id, None)
+            continue
+        finished = job.get("finished_at") or 0
+        if finished and now - finished > RERENDER_RETENTION_SECONDS:
+            _rerender_jobs.pop(rerender_id, None)
 
 
 def _cleanup_old_outputs():
@@ -453,6 +972,8 @@ def _cleanup_old_outputs():
                 continue
             shutil.rmtree(d, ignore_errors=True)
     changed = _prune_job_records(now) or changed
+    _prune_rerender_jobs(now)
+    _prune_style_previews(now)
     if changed:
         _persist_jobs()
 
@@ -496,6 +1017,185 @@ def _cleanup_old_alignments() -> None:
             pass
 
 
+# ─── Style preview cache ──────────────────────────────────────────
+
+_preview_locks: dict[str, asyncio.Lock] = {}
+_preview_gate: Optional[asyncio.Semaphore] = None
+_preview_asset_lock = threading.Lock()
+_preview_waiting = 0          # renders in flight or queued, for the 429 cap
+_preview_pruned = False       # first request sweeps old versions and leftovers
+
+
+def _get_preview_gate() -> asyncio.Semaphore:
+    """One preview render at a time; they are small but there is no queue UI."""
+    global _preview_gate
+    if _preview_gate is None:
+        _preview_gate = asyncio.Semaphore(1)
+    return _preview_gate
+
+
+def _preview_dir() -> Path:
+    """Current-version clip folder, created on demand (tests repoint PREVIEW_DIR)."""
+    path = PREVIEW_DIR / f"v{PREVIEW_VERSION}"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _preview_tmp_dir() -> Path:
+    """Scratch space for renders; nothing here is ever served."""
+    path = PREVIEW_DIR / "tmp"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _preview_media_dir() -> Path:
+    """User-supplied backdrops, content-addressed and normalised to 1920x1080."""
+    path = PREVIEW_DIR / "_media"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _safe_preview_font(name) -> str:
+    """Font names land in the ASS header, so strip anything structural."""
+    cleaned = re.sub(r"[{},\r\n]", "", str(name or ""))[:40].strip()
+    return cleaned or "Arial"
+
+
+def _safe_preview_colour(value, fallback: str) -> str:
+    text = str(value or "").strip()
+    return text if re.fullmatch(r"#[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3})?", text) else fallback
+
+
+def _style_preview_key(payload: dict) -> str:
+    raw = json.dumps({"v": PREVIEW_VERSION, **payload},
+                     sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:20]
+
+
+def _preview_clip_ok(path: Path) -> bool:
+    """Cheap sanity check before treating a file as a usable cache entry."""
+    try:
+        return path.is_file() and path.stat().st_size > 4096
+    except OSError:
+        return False
+
+
+def _valid_jpeg(path: Path) -> bool:
+    try:
+        from PIL import Image
+        with Image.open(path) as image:
+            image.verify()
+        return True
+    except Exception:
+        return False
+
+
+def _preview_assets() -> Path:
+    """Fixed dark backdrop for samples, generated once and atomically.
+
+    A half-written JPEG would poison every later preview, so the image is built
+    in a temporary file and moved into place; an unreadable file is rebuilt.
+    """
+    assets = PREVIEW_DIR / "_assets"
+    assets.mkdir(parents=True, exist_ok=True)
+    bg = assets / "sample_bg.jpg"
+    with _preview_asset_lock:
+        if bg.is_file() and _valid_jpeg(bg):
+            return bg
+        from PIL import Image
+        width, height = 1920, 1080
+        rows = []
+        for y in range(height):
+            t = y / height
+            rows.append(bytes((int(14 + 26 * t), int(16 + 8 * t), int(28 + 54 * t))) * width)
+        image = Image.frombytes("RGB", (width, height), b"".join(rows))
+        tmp = assets / f"sample_bg.{uuid.uuid4().hex[:8]}.jpg"
+        try:
+            image.save(tmp, quality=90)
+            os.replace(tmp, bg)
+        finally:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+        return bg
+
+
+def _prune_style_previews(now: Optional[float] = None) -> int:
+    """Trim the cache: stale scratch work, orphan subtitles, old versions, old clips.
+
+    Returns the number of removed entries so the caller can log a sweep.
+    """
+    now = time.time() if now is None else now
+    removed = 0
+    try:
+        tmp_dir = PREVIEW_DIR / "tmp"
+        if tmp_dir.is_dir():
+            for path in list(tmp_dir.iterdir()):
+                try:
+                    if path.is_file() and now - path.stat().st_mtime > _PREVIEW_TMP_AGE:
+                        path.unlink(missing_ok=True)
+                        removed += 1
+                except OSError:
+                    pass
+
+        current = f"v{PREVIEW_VERSION}"
+        for child in list(PREVIEW_DIR.iterdir()):
+            try:
+                if child.is_dir() and child.name.startswith("v") and child.name != current:
+                    shutil.rmtree(child, ignore_errors=True)
+                    removed += 1
+                elif child.is_file() and (child.name == "_sample_bg.jpg" or child.suffix == ".mp4"):
+                    # Legacy layout: flat clips and the backdrop at the cache root.
+                    child.unlink(missing_ok=True)
+                    removed += 1
+                elif child.is_file() and child.suffix == ".ass" and now - child.stat().st_mtime > _PREVIEW_TMP_AGE:
+                    child.unlink(missing_ok=True)
+                    removed += 1
+            except OSError:
+                pass
+
+        clips = []
+        version_dir = PREVIEW_DIR / current
+        if version_dir.is_dir():
+            for path in version_dir.glob("*.mp4"):
+                try:
+                    clips.append((path.stat().st_mtime, path))
+                except OSError:
+                    pass
+        clips.sort(key=lambda item: item[0], reverse=True)
+        for index, (mtime, path) in enumerate(clips):
+            if (index >= _PREVIEW_MAX_FILES or now - mtime > _PREVIEW_MAX_AGE
+                    or not _preview_clip_ok(path)):
+                try:
+                    path.unlink(missing_ok=True)
+                    removed += 1
+                except OSError:
+                    pass
+
+        media_dir = PREVIEW_DIR / "_media"
+        media = []
+        if media_dir.is_dir():
+            for path in media_dir.iterdir():
+                try:
+                    media.append((path.stat().st_mtime, path))
+                except OSError:
+                    pass
+        media.sort(key=lambda item: item[0], reverse=True)
+        for index, (mtime, path) in enumerate(media):
+            if index >= _PREVIEW_MEDIA_FILES or now - mtime > _PREVIEW_MAX_AGE:
+                try:
+                    path.unlink(missing_ok=True)
+                    removed += 1
+                except OSError:
+                    pass
+    except OSError:
+        return removed
+    if removed:
+        print(f"[previews] pruned {removed} cache entr{'y' if removed == 1 else 'ies'}")
+    return removed
+
+
 def _new_job_id(artist: str, title: str) -> str:
     """Unique per submission, so two jobs for the same song never share folders."""
     suffix = uuid.uuid4().hex[:8]
@@ -526,6 +1226,9 @@ async def _store_job(
     upcoming_color: str,
     sung_color: str,
     lyric_style: str,
+    style_options: Optional[dict] = None,
+    render_instrumental: bool = True,
+    stem_quality: str = "standard",
 ) -> tuple[str, dict]:
     """Save one song's uploads and record its queued job.
 
@@ -581,12 +1284,15 @@ async def _store_job(
         "font_name": font_name,
         "font_size": font_size,
         "stem_engine": stem_engine,
+        "stem_quality": stem_quality,
+        "render_instrumental": bool(render_instrumental),
         "word_highlight": word_highlight,
         "language": language,
         "active_color": active_color,
         "upcoming_color": upcoming_color,
         "sung_color": sung_color,
         "lyric_style": lyric_style,
+        "style_options": style_options or {},
         "outro_text": outro_text or "Thanks for watching!",
     }
     _jobs[job_id] = {
@@ -678,15 +1384,22 @@ async def start_process(
     font_size:   int = Form(72),
     bg_color:    str = Form("#000000"),
     stem_engine: str = Form("demucs"),
+    stem_quality: str = Form("standard"),
+    render_instrumental: bool = Form(True),
     word_highlight: bool = Form(True),
     language:    str = Form("en"),
     active_color:   str = Form("#FFFFFF"),
     upcoming_color: str = Form("#FF0000"),
     sung_color:     str = Form("#FFFFFF"),
     lyric_style:    str = Form("classic"),
+    style_options:  str = Form("{}"),
 ):
     _cleanup_old_outputs()
     _cleanup_old_alignments()
+    try:
+        style_opts = proc.parse_style_options(lyric_style, style_options)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
     try:
         job_id, params = await _store_job(
             audio=audio,
@@ -701,12 +1414,15 @@ async def start_process(
             font_size=font_size,
             bg_color=bg_color,
             stem_engine=stem_engine,
+            stem_quality=stem_quality,
+            render_instrumental=render_instrumental,
             word_highlight=word_highlight,
             language=language,
             active_color=active_color,
             upcoming_color=upcoming_color,
             sung_color=sung_color,
             lyric_style=lyric_style,
+            style_options=style_opts,
         )
     except ValueError as e:
         return JSONResponse({"error": str(e)}, status_code=400)
@@ -724,12 +1440,15 @@ async def start_batch(
     font_name: str = Form("Arial"),
     font_size: int = Form(72),
     stem_engine: str = Form("demucs"),
+    stem_quality: str = Form("standard"),
+    render_instrumental: bool = Form(True),
     word_highlight: bool = Form(True),
     language: str = Form("en"),
     active_color: str = Form("#FFFFFF"),
     upcoming_color: str = Form("#FF0000"),
     sung_color: str = Form("#FFFFFF"),
     lyric_style: str = Form("classic"),
+    style_options: str = Form("{}"),
     outro_text: str = Form("Thanks for watching!"),
     artist: str = Form(""),
 ):
@@ -754,6 +1473,11 @@ async def start_batch(
     _cleanup_old_outputs()
     _cleanup_old_alignments()
 
+    try:
+        style_opts = proc.parse_style_options(lyric_style, style_options)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
     created: list[tuple[str, dict]] = []
     try:
         for audio, lyrics in pairs:
@@ -774,12 +1498,15 @@ async def start_batch(
                     font_size=font_size,
                     bg_color=bg_color,
                     stem_engine=stem_engine,
+                    stem_quality=stem_quality,
+                    render_instrumental=render_instrumental,
                     word_highlight=word_highlight,
                     language=language,
                     active_color=active_color,
                     upcoming_color=upcoming_color,
                     sung_color=sung_color,
                     lyric_style=lyric_style,
+                    style_options=style_opts,
                 )
             )
     except (ValueError, OSError) as exc:
@@ -841,6 +1568,20 @@ def _valid_video(path: Path) -> bool:
         return False
 
 
+def _lyrics_are_timed(path: Path) -> bool:
+    """True when the lyrics file already carries timings, so alignment is skipped.
+
+    Mirrors the check inside generate_lyrics_video: a first line with a start
+    time means the file is timed (LRC/SRT) and the vocal stem is not needed to
+    place the words.
+    """
+    try:
+        parsed = proc.parse_lyrics(str(path))
+    except Exception:
+        return False
+    return bool(parsed) and parsed[0][0] is not None
+
+
 async def _run_job(
     job_id: str,
     audio_path, lyrics_path, bg_path, outro_path,
@@ -850,12 +1591,15 @@ async def _run_job(
     font_name: str = "Arial",
     font_size: int = 72,
     stem_engine: str = "demucs",
+    stem_quality: str = "standard",
+    render_instrumental: bool = True,
     word_highlight: bool = True,
     language: str = "en",
     active_color: str = "#FFFFFF",
     upcoming_color: str = "#FF0000",
     sung_color: str = "#FFFFFF",
     lyric_style: str = "classic",
+    style_options: Optional[dict] = None,
     outro_text: str = "Thanks for watching!",
     resume: bool = False,
 ):
@@ -865,70 +1609,89 @@ async def _run_job(
     outro_path = Path(outro_path) if outro_path else None
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    async with _get_semaphore():
-        job = _jobs[job_id]
-        job.setdefault("attempts", 1)
-        job["resumable"] = False
-        slot_ids = _get_slot_ids()
-        try:
-            slot = slot_ids.get_nowait()
-        except asyncio.QueueEmpty:  # slot count changed mid-flight
-            slot = None
-        if slot is not None:
-            job["slot"] = slot
-        job["started_at"] = time.time()
-        loop = asyncio.get_running_loop()
+    gate = _get_gate()
+    # Waiting here leaves the job "queued" in the panel, with its queue position.
+    slot = await gate.acquire()
+    job = _jobs[job_id]
+    job.setdefault("attempts", 1)
+    job["resumable"] = False
+    job["slot"] = slot
+    job["started_at"] = time.time()
+    loop = asyncio.get_running_loop()
 
-        def run(fn, *args, **kwargs):
-            return loop.run_in_executor(None, lambda: fn(*args, **kwargs))
+    def run(fn, *args, **kwargs):
+        return loop.run_in_executor(None, lambda: fn(*args, **kwargs))
 
-        def check_cancelled():
-            if _jobs.get(job_id, {}).get("cancel_requested"):
-                raise InterruptedError("Job cancelled by user")
+    def check_cancelled():
+        if _jobs.get(job_id, {}).get("cancel_requested"):
+            raise InterruptedError("Job cancelled by user")
 
-        try:
-            check_cancelled()
-            # 1 — Thumbnail
-            thumb_path = out_dir / "thumbnail.jpg"
-            if resume and _valid_image(thumb_path):
-                _set(job_id, step="Reusing thumbnail…", progress=5)
-            else:
-                _set(job_id, step="Generating YouTube thumbnail…", progress=5)
-                await run(proc.generate_thumbnail, bg_path, thumb_path, title, artist, (1280, 720), font_name)
+    try:
+        check_cancelled()
+        # 1 — Thumbnail
+        thumb_path = out_dir / "thumbnail.jpg"
+        if resume and _valid_image(thumb_path):
+            _set(job_id, step="Reusing thumbnail…", progress=5)
+        else:
+            _set(job_id, step="Generating YouTube thumbnail…", progress=5)
+            await run(proc.generate_thumbnail, bg_path, thumb_path, title, artist, (1280, 720), font_name)
 
-            check_cancelled()
-            # 1.5 — Stem Separation
-            stem_warnings: list = []
-            vocals_path = inst_audio_path = None
-            if resume:
-                stored_stems = job.get("stem_paths") or {}
-                stored_vocals = stored_stems.get("vocals")
-                stored_inst = stored_stems.get("instrumental")
-                if stored_vocals and stored_inst:
-                    candidate_vocals = Path(stored_vocals)
-                    candidate_inst = Path(stored_inst)
-                    if candidate_vocals.exists() and candidate_inst.exists():
-                        vocals_path, inst_audio_path = candidate_vocals, candidate_inst
-                        _set(job_id, step="Reusing separated stems…", progress=25)
-            if vocals_path is None:
-                _set(job_id, step="Separating stems (this may take a few minutes)…", progress=15)
-                from stem_separator import separate_audio
-                # Demucs has its own slot (LYRIC_STEM_CONCURRENCY), separate from
-                # lyric alignment, so two songs can be in different stages at once.
-                vocals_path, inst_audio_path = await run_stem(
-                    separate_audio, audio_path, stem_engine, str(out_dir), stem_warnings
-                )
-                job["stem_paths"] = {
-                    "vocals": str(vocals_path),
-                    "instrumental": str(inst_audio_path),
-                }
-                if stem_warnings:
-                    job.setdefault("warnings", []).extend(stem_warnings)
-                _persist_jobs()
+        check_cancelled()
+        # 1.5 — Stem Separation
+        # Stems are needed for the instrumental video and for the vocal track
+        # lyric alignment reads. With the instrumental video switched off and
+        # timings already in the lyrics file, nothing downstream uses them.
+        need_stems = render_instrumental or not _lyrics_are_timed(lyrics_path)
+        stem_warnings: list = []
+        vocals_path = inst_audio_path = None
+        if resume:
+            stored_stems = job.get("stem_paths") or {}
+            stored_vocals = stored_stems.get("vocals")
+            stored_inst = stored_stems.get("instrumental")
+            if stored_vocals and stored_inst:
+                candidate_vocals = Path(stored_vocals)
+                candidate_inst = Path(stored_inst)
+                if candidate_vocals.exists() and candidate_inst.exists():
+                    vocals_path, inst_audio_path = candidate_vocals, candidate_inst
+                    _set(job_id, step="Reusing separated stems…", progress=25)
+        if vocals_path is None and not need_stems:
+            # The original mix stands in for the vocal track: generate_lyrics_video
+            # only reads it to align untimed lyrics, and that is exactly the case
+            # this branch excludes (timed lyrics + no instrumental video).
+            _set(
+                job_id,
+                step="Skipping stem separation (timed lyrics, no instrumental video)…",
+                progress=25,
+            )
+            vocals_path = inst_audio_path = audio_path
+        elif vocals_path is None:
+            _set(job_id, step="Separating stems (this may take a few minutes)…", progress=15)
+            from stem_separator import separate_audio
+            # Demucs has its own slot (LYRIC_STEM_CONCURRENCY), separate from
+            # lyric alignment, so two songs can be in different stages at once.
+            vocals_path, inst_audio_path = await run_stem(
+                separate_audio, audio_path, stem_engine, str(out_dir),
+                stem_warnings, stem_quality,
+            )
+            job["stem_paths"] = {
+                "vocals": str(vocals_path),
+                "instrumental": str(inst_audio_path),
+            }
+            if stem_warnings:
+                job.setdefault("warnings", []).extend(stem_warnings)
+            _persist_jobs()
 
-            check_cancelled()
-            # 2 — Instrumental video
-            inst_path = out_dir / "instrumental.mp4"
+        if stem_engine == "none" and render_instrumental:
+            # "None (Use original)" leaves no instrumental stem to render, so be
+            # explicit that this file is the full mix rather than an instrumental.
+            job.setdefault("warnings", []).append(
+                "Stem separation is set to None, so the instrumental video contains the full mix."
+            )
+
+        check_cancelled()
+        # 2 — Instrumental video (skipped when the user only wants lyrics)
+        inst_path = out_dir / "instrumental.mp4"
+        if render_instrumental:
             if resume and _valid_video(inst_path):
                 _set(job_id, step="Reusing instrumental video…", progress=60)
             else:
@@ -936,106 +1699,157 @@ async def _run_job(
                 await run(
                     proc.generate_instrumental_video,
                     bg_path, inst_audio_path, inst_path, outro_path, title, artist,
+                    font_name,
                 )
 
-            check_cancelled()
-            # 3 — Lyrics video
-            lv_path = out_dir / "lyrics_video.mp4"
-            if lv_path.exists() and not _valid_video(lv_path):
-                try:
-                    lv_path.unlink()
-                except OSError:
-                    pass
-            _set(job_id, step="Rendering lyrics video…", progress=65)
-            timed = await run(
-                proc.generate_lyrics_video,
-                bg_path, audio_path, vocals_path, lyrics_path, lv_path, outro_path, title, artist, font_name, font_size, word_highlight, language,
-                active_color, upcoming_color, sung_color, lyric_style, outro_text,
-            )
-
-            # A cancel that arrived during the last stage must win over "complete".
-            check_cancelled()
-            srt_path = out_dir / "lyrics.srt"
-            lrc_path = out_dir / "lyrics.lrc"
-            now = time.time()
-            job.update(
-                status="complete",
-                step="All files ready!",
-                progress=100,
-                error=None,
-                error_code=None,
-                resumable=False,
-                finished_at=now,
-                last_update_at=now,
-                files={
-                    "lyrics_video":  str(lv_path),
-                    "instrumental":  str(inst_path),
-                    "thumbnail":     str(thumb_path),
-                    **({"lyrics_srt": str(srt_path)} if srt_path.exists() else {}),
-                    **({"lyrics_lrc": str(lrc_path)} if lrc_path.exists() else {}),
-                },
-            )
-            _persist_jobs()
-
-            # ── Save alignment data for the Lyric Editor (non-fatal) ─────────
+        check_cancelled()
+        # 3 — Lyrics video
+        lv_path = out_dir / "lyrics_video.mp4"
+        if lv_path.exists() and not _valid_video(lv_path):
             try:
-                _save_alignment_for_editor(
-                    job_id, audio_path, bg_path, out_dir,
-                    title, artist, font_name, font_size, word_highlight, language,
-                    active_color, upcoming_color, sung_color, lyric_style,
-                    timed=timed,
-                )
-                _save_jobs_store()
-            except Exception as exc:
-                import traceback
-                traceback.print_exc()
-                job.setdefault("warnings", []).append(
-                    f"Lyric Editor data could not be saved, so the editor is unavailable for this job ({exc})."
-                )
+                lv_path.unlink()
+            except OSError:
+                pass
+        _set(job_id, step="Rendering lyrics video…", progress=65)
+        timed = await run(
+            proc.generate_lyrics_video,
+            bg_path, audio_path, vocals_path, lyrics_path, lv_path, outro_path, title, artist, font_name, font_size, word_highlight, language,
+            active_color, upcoming_color, sung_color, lyric_style, outro_text,
+            style_options=style_options or {},
+        )
 
-            # Cleanup intermediate files in out_dir (keep SRT and LRC for download)
-            keep_files = {lv_path.name, inst_path.name, thumb_path.name, "lyrics.srt", "lyrics.lrc"}
-            for f in out_dir.iterdir():
-                if f.is_file() and f.name not in keep_files:
-                    try:
-                        f.unlink()
-                    except Exception:
-                        pass
+        # A cancel that arrived during the last stage must win over "complete".
+        check_cancelled()
+        srt_path = out_dir / "lyrics.srt"
+        lrc_path = out_dir / "lyrics.lrc"
+        now = time.time()
+        job.update(
+            status="complete",
+            step="All files ready!",
+            progress=100,
+            error=None,
+            error_code=None,
+            resumable=False,
+            finished_at=now,
+            last_update_at=now,
+            files={
+                "lyrics_video":  str(lv_path),
+                **({"instrumental": str(inst_path)} if render_instrumental else {}),
+                "thumbnail":     str(thumb_path),
+                **({"lyrics_srt": str(srt_path)} if srt_path.exists() else {}),
+                **({"lyrics_lrc": str(lrc_path)} if lrc_path.exists() else {}),
+            },
+        )
+        _persist_jobs()
 
-        except InterruptedError:
-            now = time.time()
-            job.update(
-                status="error",
-                step="Cancelled",
-                error="Job was cancelled by the user.",
-                error_code="cancelled",
-                resumable=_can_resume(job),
-                finished_at=now,
-                last_update_at=now,
+        # ── Save alignment data for the Lyric Editor (non-fatal) ─────────
+        try:
+            # Copies audio + background into alignments/; that is tens of MB of
+            # file IO, so keep it off the event loop.
+            await run(
+                _save_alignment_for_editor,
+                job_id, audio_path, bg_path, out_dir,
+                title, artist, font_name, font_size, word_highlight, language,
+                active_color, upcoming_color, sung_color, lyric_style,
+                style_options=style_options or {},
+                timed=timed,
             )
-            _persist_jobs()
+            _save_jobs_store()
         except Exception as exc:
             import traceback
             traceback.print_exc()
-            now = time.time()
-            job.update(
-                status="error",
-                step="Failed",
-                error="An internal error occurred during processing. Please try again.",
-                error_code="failed",
-                resumable=_can_resume(job),
-                finished_at=now,
-                last_update_at=now,
+            job.setdefault("warnings", []).append(
+                f"Lyric Editor data could not be saved, so the editor is unavailable for this job ({exc})."
             )
-            _persist_jobs()
-        finally:
-            # Keep uploads for failed/interrupted jobs so Resume can use them.
-            if job.get("status") == "complete":
-                shutil.rmtree(UPLOAD_DIR / job_id, ignore_errors=True)
-            if slot is not None:
-                job.pop("slot", None)
-                slot_ids.put_nowait(slot)
-            _persist_jobs()
+
+        # Cleanup intermediate files in out_dir (keep SRT and LRC for download)
+        keep_files = {lv_path.name, inst_path.name, thumb_path.name, "lyrics.srt", "lyrics.lrc"}
+        for f in out_dir.iterdir():
+            if f.is_file() and f.name not in keep_files:
+                try:
+                    f.unlink()
+                except Exception:
+                    pass
+
+    except InterruptedError:
+        now = time.time()
+        job.update(
+            status="error",
+            step="Cancelled",
+            error="Job was cancelled by the user.",
+            error_code="cancelled",
+            resumable=_can_resume(job),
+            finished_at=now,
+            last_update_at=now,
+        )
+        _persist_jobs()
+    except proc.RenderTimeout as exc:
+        # The message names the stage and LYRIC_RENDER_TIMEOUT, so show it.
+        now = time.time()
+        job.update(
+            status="error",
+            step="Failed",
+            error=str(exc),
+            error_code="timeout",
+            resumable=_can_resume(job),
+            finished_at=now,
+            last_update_at=now,
+        )
+        _persist_jobs()
+    except Exception as exc:
+        import traceback
+        traceback.print_exc()
+        now = time.time()
+        job.update(
+            status="error",
+            step="Failed",
+            error="An internal error occurred during processing. Please try again.",
+            error_code="failed",
+            resumable=_can_resume(job),
+            finished_at=now,
+            last_update_at=now,
+        )
+        _persist_jobs()
+    finally:
+        # Keep uploads for failed/interrupted jobs so Resume can use them.
+        if job.get("status") == "complete":
+            shutil.rmtree(UPLOAD_DIR / job_id, ignore_errors=True)
+        job.pop("slot", None)
+        await gate.release(slot)
+        _persist_jobs()
+
+
+@app.post("/api/settings/concurrency")
+async def set_concurrency(request: Request):
+    """Change how many songs render at once, from the concurrent-jobs panel.
+
+    Raising the limit admits waiting songs immediately; lowering it lets the
+    running ones finish first. The choice is saved for the next start.
+    """
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = None
+    raw = payload.get("slots") if isinstance(payload, dict) else None
+    try:
+        requested = int(raw)
+    except (TypeError, ValueError):
+        return JSONResponse({"error": "Send a whole number of slots."}, status_code=400)
+    if not MIN_JOB_SLOTS <= requested <= MAX_JOB_SLOTS:
+        return JSONResponse(
+            {"error": f"Use between {MIN_JOB_SLOTS} and {MAX_JOB_SLOTS} slots."},
+            status_code=400,
+        )
+
+    os.environ["LYRIC_JOB_CONCURRENCY"] = str(requested)
+    _save_settings(requested)
+    gate = _get_gate()
+    await gate.capacity_changed()
+    queued = sum(
+        1 for job in _jobs.values()
+        if isinstance(job, dict) and job.get("status") == "queued"
+    )
+    return {"limit": requested, "running": gate.active, "queued": queued}
 
 
 # ─── Status & Download ───────────────────────────────────────────────────────
@@ -1053,6 +1867,10 @@ def get_jobs():
         if not isinstance(job, dict):
             continue
         completed = job.get("status") == "complete"
+        # Finished jobs whose outputs were cleaned up (an hour after the render)
+        # cannot be downloaded, edited or resumed, so they are not history.
+        if completed and not _existing_outputs(job):
+            continue
         # Expose title/artist from either the top-level job record (new jobs)
         # or from params (older persisted records that pre-date the top-level field).
         params = job.get("params") or {}
@@ -1069,6 +1887,7 @@ def get_jobs():
             "title": job.get("title") or params.get("title") or "",
             "artist": job.get("artist") or params.get("artist") or "",
             "lyric_style": params.get("lyric_style") or "",
+            "restyled": _rerender_jobs.get(f"{jid}_rs", {}).get("status") == "complete",
         }
         if job.get("error"):
             exposable["error"] = job["error"]
@@ -1079,8 +1898,7 @@ def get_jobs():
         if completed:
             job_files = job.get("files") or {}
             if isinstance(job_files, dict):
-                available = [k for k in ("lyrics_video", "instrumental", "thumbnail")
-                             if Path(job_files.get(k, "")).exists()]
+                available = _existing_outputs(job)
                 exposable["files"] = list(job_files.keys())
                 exposable["available_files"] = available
                 exposable["has_downloads"] = bool(available)
@@ -1111,6 +1929,8 @@ def get_jobs():
         "jobs": result,
         "slots": {
             "limit": _job_concurrency(),
+            "min": MIN_JOB_SLOTS,
+            "max": MAX_JOB_SLOTS,
             "running": running,
             "queued": len(queued_order),
         },
@@ -1190,7 +2010,7 @@ def get_status(job_id: str):
     j = _jobs[job_id]
     resp = {
         k: v for k, v in j.items()
-        if k not in ("files", "params", "cancel_requested", "stem_paths")
+        if k not in ("files", "params", "cancel_requested", "stem_paths", "alignment_path")
     }
     if j.get("status") == "complete":
         resp["files"] = list(j["files"].keys())
@@ -1261,7 +2081,9 @@ def download_all(job_id: str):
     # overwrite each other mid-stream. The file disappears after the response.
     zip_path = out_dir / f"_bundle_{uuid.uuid4().hex}.zip"
     try:
-        with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        # MP4/JPEG are already compressed: deflating them costs CPU and saves
+        # almost nothing on a multi-hundred-MB bundle.
+        with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_STORED) as zf:
             for arcname, p in existing_files:
                 zf.write(p, arcname=arcname)
     except Exception as exc:
@@ -1363,11 +2185,24 @@ def _safe(name: Optional[str], fallback: str) -> str:
     return re.sub(r"[^\w.\-]", "_", stem) or fallback
 
 
+# Job ids are used as file names in alignments/, so anything that could be a
+# path separator (or `..`) must never reach those endpoints. Windows decodes
+# %5C to a backslash inside a single path segment, so a slash check is not enough.
+_JOB_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$")
+
+
+def _valid_job_id(job_id: str) -> bool:
+    """True when `job_id` is a plain id this app could have generated."""
+    return bool(_JOB_ID_RE.match(job_id or "")) and ".." not in job_id
+
+
 # ─── Lyric Editor Endpoints ───────────────────────────────────────────────────
 
 @app.get("/alignment/{job_id}")
 def get_alignment(job_id: str):
     """Return alignment segments for the Lyric Editor (corrected > original)."""
+    if not _valid_job_id(job_id):
+        return JSONResponse({"error": "Invalid job id."}, status_code=400)
     corrected = ALIGN_DIR / f"{job_id}_alignment_corrected.json"
     original  = ALIGN_DIR / f"{job_id}_alignment.json"
     path = corrected if corrected.exists() else original
@@ -1382,6 +2217,8 @@ def get_alignment(job_id: str):
 @app.get("/api/alignment_audio/{job_id}")
 def get_alignment_audio(job_id: str):
     """Serve the full audio (with vocals) for the editor preview."""
+    if not _valid_job_id(job_id):
+        return JSONResponse({"error": "Invalid job id."}, status_code=400)
     corrected = ALIGN_DIR / f"{job_id}_alignment_corrected.json"
     original  = ALIGN_DIR / f"{job_id}_alignment.json"
     path = corrected if corrected.exists() else original
@@ -1421,6 +2258,12 @@ def _valid_timed_segments(segments) -> bool:
             return False
         if not (finite(seg.get("start")) and finite(seg.get("end"))):
             return False
+        # A line that ends before it starts makes generate_ass emit a negative
+        # duration, which FFmpeg renders as a line that never appears.
+        if float(seg["end"]) < float(seg["start"]):
+            return False
+        if not isinstance(seg.get("text"), str):
+            return False
         words = seg.get("words")
         if words is None:
             continue
@@ -1439,6 +2282,8 @@ def _valid_timed_segments(segments) -> bool:
 @app.patch("/alignment/{job_id}")
 async def patch_alignment(job_id: str, request: Request):
     """Save editor-corrected segments. Body: {segments: [...], active_color?, upcoming_color?, sung_color?}."""
+    if not _valid_job_id(job_id):
+        return JSONResponse({"error": "Invalid job id."}, status_code=400)
     original = ALIGN_DIR / f"{job_id}_alignment.json"
     if not original.exists():
         return JSONResponse({"error": "Original alignment not found"}, status_code=404)
@@ -1447,16 +2292,33 @@ async def patch_alignment(job_id: str, request: Request):
         segments = body.get("segments", [])
         if not _valid_timed_segments(segments):
             return JSONResponse(
-                {"error": "Every segment needs a numeric start and end time."},
+                {
+                    "error": (
+                        "Every segment needs text and a numeric start/end, "
+                        "with the end at or after the start."
+                    )
+                },
                 status_code=400,
             )
-        base     = json.loads(original.read_text(encoding="utf-8"))
+        # Start from the newest saved state so a save that only changes part of
+        # the payload (say, colours) does not drop an earlier style change.
+        corrected = ALIGN_DIR / f"{job_id}_alignment_corrected.json"
+        source = corrected if corrected.exists() else original
+        base     = json.loads(source.read_text(encoding="utf-8"))
         base["segments"] = segments
         # Persist any color overrides sent from the editor
         for key in ("active_color", "upcoming_color", "sung_color"):
             if key in body:
                 base[key] = body[key]
-        corrected = ALIGN_DIR / f"{job_id}_alignment_corrected.json"
+        if "lyric_style" in body:
+            style_id = str(body.get("lyric_style") or "classic")
+            if style_id not in proc.STYLE_SPECS:
+                return JSONResponse({"error": "Unknown lyric style."}, status_code=400)
+            base["lyric_style"] = style_id
+        if "style_options" in body:
+            base["style_options"] = proc.sanitize_style_options(
+                base.get("lyric_style", "classic"), body["style_options"],
+            )
         corrected.write_text(json.dumps(base, indent=2), encoding="utf-8")
         _save_jobs_store()
         return {"saved": True}
@@ -1467,6 +2329,8 @@ async def patch_alignment(job_id: str, request: Request):
 @app.post("/rerender/{job_id}")
 async def start_rerender(job_id: str, background_tasks: BackgroundTasks):
     """Trigger a re-render using the (possibly corrected) alignment."""
+    if not _valid_job_id(job_id):
+        return JSONResponse({"error": "Invalid job id."}, status_code=400)
     corrected = ALIGN_DIR / f"{job_id}_alignment_corrected.json"
     original  = ALIGN_DIR / f"{job_id}_alignment.json"
     path      = corrected if corrected.exists() else original
@@ -1515,7 +2379,127 @@ def download_corrected(rerender_id: str):
     return FileResponse(path, media_type="video/mp4", filename="lyrics_video_corrected.mp4")
 
 
-async def _run_rerender(rerender_id: str, align_data: dict) -> None:
+# ─── Batch restyle ─────────────────────────────────────────────────────────
+
+_RESTYLE_MAX = 10
+
+
+def _restyle_overrides(body: dict) -> dict:
+    """Style/colour overrides shared by every job in one restyle batch."""
+    style_id = str(body.get("lyric_style") or "classic")
+    if style_id not in proc.STYLE_SPECS:
+        raise ValueError("Unknown lyric style.")
+    overrides = {
+        "lyric_style": style_id,
+        "style_options": proc.parse_style_options(style_id, body.get("style_options")),
+    }
+    if "font_name" in body:
+        overrides["font_name"] = _safe_preview_font(body.get("font_name"))
+    if "font_size" in body:
+        try:
+            overrides["font_size"] = max(10, min(150, int(body.get("font_size") or 72)))
+        except (TypeError, ValueError):
+            overrides["font_size"] = 72
+    for key, fallback in (("active_color", "#FFFFFF"),
+                          ("upcoming_color", "#FF0000"),
+                          ("sung_color", "#FFFFFF")):
+        if key in body:
+            overrides[key] = _safe_preview_colour(body.get(key), fallback)
+    if "word_highlight" in body:
+        overrides["word_highlight"] = bool(body.get("word_highlight"))
+    return overrides
+
+
+@app.post("/api/jobs/restyle")
+async def restyle_jobs(request: Request, background_tasks: BackgroundTasks):
+    """Re-render finished jobs with a different style, leaving originals intact."""
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "Expected a JSON object."}, status_code=400)
+
+    job_ids = body.get("job_ids")
+    if not isinstance(job_ids, list) or not job_ids:
+        return JSONResponse({"error": "Pick at least one finished video."}, status_code=400)
+    job_ids = [str(job_id) for job_id in job_ids]
+    if len(job_ids) > _RESTYLE_MAX:
+        return JSONResponse(
+            {"error": f"Pick at most {_RESTYLE_MAX} videos at a time."}, status_code=400,
+        )
+    try:
+        overrides = _restyle_overrides(body)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+    queued: list[str] = []
+    skipped: list[dict] = []
+    for job_id in job_ids:
+        if not _valid_job_id(job_id) or job_id not in _jobs:
+            skipped.append({"job_id": job_id, "reason": "Unknown job."})
+            continue
+        job = _jobs[job_id]
+        if job.get("status") != "complete":
+            skipped.append({"job_id": job_id, "reason": "Only finished videos can be restyled."})
+            continue
+
+        corrected = ALIGN_DIR / f"{job_id}_alignment_corrected.json"
+        original = ALIGN_DIR / f"{job_id}_alignment.json"
+        path = corrected if corrected.exists() else original
+        if not path.exists():
+            skipped.append({"job_id": job_id, "reason": "No alignment stored for this job."})
+            continue
+
+        rerender_id = f"{job_id}_rs"
+        running = _rerender_jobs.get(rerender_id)
+        if running and running.get("status") in ("queued", "running"):
+            skipped.append({"job_id": job_id, "reason": "Already restyling."})
+            continue
+
+        try:
+            align_data = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            skipped.append({"job_id": job_id, "reason": "Alignment could not be read."})
+            continue
+        if not _valid_timed_segments(align_data.get("segments")):
+            skipped.append({"job_id": job_id, "reason": "Alignment has invalid times."})
+            continue
+
+        align_data.update(overrides)
+        _rerender_jobs[rerender_id] = {
+            "status": "queued", "step": "Queued", "progress": 0, "error": None,
+        }
+        background_tasks.add_task(
+            _run_rerender, rerender_id, align_data,
+            "lyrics_video_restyled.mp4", f"/api/download_restyled/{job_id}",
+        )
+        queued.append(job_id)
+
+    if not queued:
+        return JSONResponse(
+            {"error": "Nothing to restyle.", "queued": [], "skipped": skipped},
+            status_code=400,
+        )
+    return {"queued": queued, "skipped": skipped, "style_id": overrides["lyric_style"]}
+
+
+@app.get("/api/download_restyled/{job_id}")
+def download_restyled(job_id: str):
+    if not _valid_job_id(job_id):
+        return JSONResponse({"error": "Invalid job id."}, status_code=400)
+    job = _rerender_jobs.get(f"{job_id}_rs")
+    if not job or job.get("status") != "complete":
+        return JSONResponse({"error": "Not ready"}, status_code=404)
+    path = Path(job["output_path"])
+    if not path.exists():
+        return JSONResponse({"error": "File missing"}, status_code=404)
+    return FileResponse(path, media_type="video/mp4", filename="lyrics_video_restyled.mp4")
+
+
+async def _run_rerender(rerender_id: str, align_data: dict,
+                        output_name: str = "lyrics_video_corrected.mp4",
+                        download_url: Optional[str] = None) -> None:
     """Background task: generate corrected ASS then call FFmpeg."""
     job  = _rerender_jobs[rerender_id]
     loop = asyncio.get_running_loop()
@@ -1544,26 +2528,34 @@ async def _run_rerender(rerender_id: str, align_data: dict) -> None:
         upcoming_color = align_data.get("upcoming_color", "#FF0000")
         sung_color     = align_data.get("sung_color",     "#FFFFFF")
         lyric_style    = align_data.get("lyric_style",    "classic")
+        style_options  = align_data.get("style_options") or {}
         word_highlight = bool(align_data.get("word_highlight", True))
         out_dir.mkdir(parents=True, exist_ok=True)
-        output_path = out_dir / "lyrics_video_corrected.mp4"
+        output_path = out_dir / output_name
 
         # Share the two render slots with normal jobs instead of stacking a
         # third FFmpeg encode on top of them.
         job.update(step="Waiting for a free render slot…", progress=20)
-        async with _get_semaphore():
+        gate = _get_gate()
+        slot = await gate.acquire()
+        try:
             job.update(step="Rendering corrected lyrics video…", progress=30)
             await run(
                 proc.rerender_lyrics_video,
                 bg_path, audio_path, segments, output_path, font_name, font_size,
                 active_color, upcoming_color, sung_color, lyric_style, word_highlight,
+                style_options,
             )
+        finally:
+            await gate.release(slot)
 
         job.update(
             status="complete", step="Done!", progress=100,
-            download_url=f"/api/download_corrected/{rerender_id}",
-            output_path=str(output_path),
+            download_url=download_url or f"/api/download_corrected/{rerender_id}",
+            output_path=str(output_path), finished_at=time.time(),
         )
     except Exception as exc:
         import traceback; traceback.print_exc()
-        job.update(status="error", step="Failed", error=str(exc))
+        job.update(
+            status="error", step="Failed", error=str(exc), finished_at=time.time()
+        )
