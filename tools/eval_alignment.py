@@ -70,6 +70,27 @@ def load_gt(words_csv: str | Path) -> list[tuple[float, float]]:
     return [(float(r["word_start"]), float(r["word_end"])) for r in rows]
 
 
+def stem_audio(track: dict, mode: str) -> str:
+    """Vocal stem for a track, separated once and cached beside its audio.
+
+    Cached because htdemucs_ft costs several minutes per track on CPU, and
+    comparing stem qualities should only pay for each separation once.
+    """
+    cache_dir = Path(track["audio"]).parent / f"stems-{mode}"
+    vocals = cache_dir / f"{Path(track['audio']).stem}_vocals.wav"
+    if vocals.exists() and vocals.stat().st_size > 0:
+        return str(vocals)
+
+    from stem_separator import separate_audio
+
+    quality = "high" if mode == "demucs-hq" else "standard"
+    print(f"Separating {Path(track['audio']).parent.name} ({quality})...")
+    vocals_path, _instrumental = separate_audio(
+        track["audio"], "demucs", str(cache_dir), [], quality
+    )
+    return vocals_path
+
+
 # ---------------------------------------------------------------------------
 # Scoring
 # ---------------------------------------------------------------------------
@@ -133,11 +154,22 @@ def run_engine(engine: str, track: dict, out_json: Path) -> list[Optional[list[f
     return pred
 
 
-def evaluate(engine: str, names: Sequence[str], tol: float = 0.3, quiet: bool = False) -> dict:
+def evaluate(
+    engine: str,
+    names: Sequence[str],
+    tol: float = 0.3,
+    quiet: bool = False,
+    stems: str = "none",
+) -> dict:
+    """Score `engine` on each track, optionally on a separated vocal stem."""
     rows = []
     for name in names:
         track = fetch_track(name)
-        out_json = ROOT / "data" / "jamendo" / f"{name}.{engine}.json"
+        if stems != "none":
+            # Copy so the cached track dict keeps pointing at the full mix.
+            track = {**track, "audio": stem_audio(track, stems)}
+        suffix = "" if stems == "none" else f".{stems}"
+        out_json = ROOT / "data" / "jamendo" / f"{name}.{engine}{suffix}.json"
         pred = run_engine(engine, track, out_json)
         gt = load_gt(track["words"])
         row = {"track": name, **score_words(pred, gt, tol), "gt_words": len(gt), "pred_words": len(pred)}
@@ -148,7 +180,7 @@ def evaluate(engine: str, names: Sequence[str], tol: float = 0.3, quiet: bool = 
                 f"PCO@{tol} {row['pco']*100:5.1f}%  MAE {row['mae']:.3f}s"
             )
     summary = summarise(rows)
-    return {"engine": engine, "tol": tol, "tracks": rows, "summary": summary}
+    return {"engine": engine, "stems": stems, "tol": tol, "tracks": rows, "summary": summary}
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -156,13 +188,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--engine", default="forced", choices=["forced", "combo", "whisperx"])
     ap.add_argument("--tracks", nargs="*", default=None)
     ap.add_argument("--tol", type=float, default=0.3)
+    ap.add_argument(
+        "--stems",
+        default="none",
+        choices=["none", "demucs", "demucs-hq"],
+        help="align on a separated vocal stem instead of the full mix",
+    )
     ap.add_argument("--json", default=None)
     args = ap.parse_args(argv)
 
-    result = evaluate(args.engine, args.tracks or DEFAULT_TRACKS, args.tol)
+    result = evaluate(args.engine, args.tracks or DEFAULT_TRACKS, args.tol, stems=args.stems)
     s = result["summary"]
     print(
-        f"\n{args.engine}: {s['tracks']} tracks, {s['n']} words, "
+        f"\n{args.engine} (stems: {args.stems}): {s['tracks']} tracks, {s['n']} words, "
         f"PCO@{args.tol} {s['pco']*100:.1f}%, MAE {s['mae']:.3f}s"
     )
     if args.json:

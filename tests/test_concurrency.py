@@ -1,5 +1,6 @@
 """Job slots, the split stem/alignment gates, and the queue-position payload."""
 import asyncio
+import json
 import sys
 import threading
 from pathlib import Path
@@ -88,13 +89,75 @@ def test_job_slots_default_to_three_and_clamp(monkeypatch):
     assert app._job_concurrency() == 3
 
 
-def test_semaphore_is_built_with_the_configured_slot_count(monkeypatch):
-    async def scenario():
-        monkeypatch.setenv("LYRIC_JOB_CONCURRENCY", "2")
-        monkeypatch.setattr(app, "_semaphore", None)
-        return app._get_semaphore()._value
+def test_slot_gate_limits_and_numbers_its_slots(monkeypatch):
+    monkeypatch.setenv("LYRIC_JOB_CONCURRENCY", "2")
+    monkeypatch.setattr(app, "_gate", None)
+    monkeypatch.setattr(app, "_gate_loop", None)
 
-    assert asyncio.run(scenario()) == 2
+    async def scenario():
+        gate = app._get_gate()
+        first = await gate.acquire()
+        second = await gate.acquire()
+        blocked = asyncio.create_task(gate.acquire())
+        await asyncio.sleep(0.05)
+        was_waiting = not blocked.done()
+        await gate.release(first)
+        third = await asyncio.wait_for(blocked, 1)
+        active = gate.active
+        await gate.release(second)
+        await gate.release(third)
+        return [first, second, third], was_waiting, active, gate.active
+
+    numbers, was_waiting, active, idle = asyncio.run(scenario())
+    assert numbers == [1, 2, 1]
+    assert was_waiting is True
+    assert active == 2
+    assert idle == 0
+
+
+def test_raising_the_limit_admits_a_waiting_song(monkeypatch):
+    monkeypatch.setenv("LYRIC_JOB_CONCURRENCY", "1")
+    monkeypatch.setattr(app, "_gate", None)
+    monkeypatch.setattr(app, "_gate_loop", None)
+
+    async def scenario():
+        gate = app._get_gate()
+        first = await gate.acquire()
+        blocked = asyncio.create_task(gate.acquire())
+        await asyncio.sleep(0.05)
+        was_waiting = not blocked.done()
+        monkeypatch.setenv("LYRIC_JOB_CONCURRENCY", "2")
+        await gate.capacity_changed()
+        second = await asyncio.wait_for(blocked, 1)
+        await gate.release(first)
+        await gate.release(second)
+        return was_waiting, second
+
+    assert asyncio.run(scenario()) == (True, 2)
+
+
+def test_slot_count_is_adjustable_from_the_panel(monkeypatch, tmp_path):
+    monkeypatch.setenv("LYRIC_JOB_CONCURRENCY", "3")
+    monkeypatch.setattr(app, "SETTINGS_STORE", tmp_path / "_settings.json")
+    monkeypatch.setattr(app, "_jobs", {})
+    client = TestClient(app.app)
+
+    response = client.post("/api/settings/concurrency", json={"slots": 2})
+    assert response.status_code == 200
+    assert response.json()["limit"] == 2
+    assert app._job_concurrency() == 2
+    assert client.get("/api/jobs").json()["slots"]["limit"] == 2
+    assert json.loads((tmp_path / "_settings.json").read_text())["job_slots"] == 2
+
+    assert client.post("/api/settings/concurrency", json={"slots": 9}).status_code == 400
+    assert client.post("/api/settings/concurrency", json={"slots": "many"}).status_code == 400
+    assert client.post("/api/settings/concurrency", json={}).status_code == 400
+    assert app._job_concurrency() == 2, "a rejected value must not change the limit"
+
+    # A restart reads the saved value back instead of the environment default.
+    monkeypatch.setenv("LYRIC_JOB_CONCURRENCY", "3")
+    app._load_settings()
+    assert app._job_concurrency() == 2
 
 
 def test_ffmpeg_threads_are_divided_across_jobs(monkeypatch):
@@ -120,7 +183,7 @@ def _fake_render_stages(monkeypatch, state, lock, delay=0.2):
         with lock:
             state["active"] -= 1
 
-    def fake_stem(audio, engine, out_dir, warnings):
+    def fake_stem(audio, engine, out_dir, warnings=None, quality="standard"):
         enter()
         return str(Path(out_dir) / "vocals.wav"), str(Path(out_dir) / "inst.wav")
 
@@ -149,7 +212,8 @@ def test_three_jobs_render_at_once_and_the_fourth_waits(monkeypatch, tmp_path):
     monkeypatch.setenv("LYRIC_JOB_CONCURRENCY", "3")
     monkeypatch.setenv("LYRIC_STEM_CONCURRENCY", "3")
     monkeypatch.setenv("LYRIC_ALIGN_CONCURRENCY", "3")
-    monkeypatch.setattr(app, "_semaphore", None)
+    monkeypatch.setattr(app, "_gate", None)
+    monkeypatch.setattr(app, "_gate_loop", None)
     concurrency._reset_slots()
     try:
         state = {"active": 0, "max": 0}
@@ -193,17 +257,6 @@ def test_three_jobs_render_at_once_and_the_fourth_waits(monkeypatch, tmp_path):
         concurrency._reset_slots()
 
 
-def test_slot_ids_are_returned_to_the_pool(monkeypatch):
-    async def scenario():
-        monkeypatch.setenv("LYRIC_JOB_CONCURRENCY", "3")
-        monkeypatch.setattr(app, "_slot_ids", None)
-        pool = app._get_slot_ids()
-        taken = [pool.get_nowait() for _ in range(3)]
-        drained = pool.empty()
-        pool.put_nowait(taken[0])
-        return sorted(taken), drained, pool.get_nowait()
-
-    assert asyncio.run(scenario()) == ([1, 2, 3], True, 1)
 
 
 def test_jobs_payload_exposes_slot_and_timestamps(monkeypatch):
@@ -235,7 +288,9 @@ def test_jobs_endpoint_reports_slots_and_queue_positions(monkeypatch):
 
     data = TestClient(app.app).get("/api/jobs").json()
 
-    assert data["slots"] == {"limit": 3, "running": 1, "queued": 2}
+    assert data["slots"] == {
+        "limit": 3, "min": 1, "max": 4, "running": 1, "queued": 2,
+    }
     assert data["jobs"]["first"]["queue_position"] == 1
     assert data["jobs"]["later"]["queue_position"] == 2
     assert "queue_position" not in data["jobs"]["active"]

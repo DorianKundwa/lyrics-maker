@@ -68,12 +68,10 @@ if not defined PORT set "PORT=8000"
 
 echo Found open port: %PORT%
 
-:: Open the browser automatically
-echo Opening browser at http://localhost:%PORT%...
-start "" http://localhost:%PORT%
-
-:: Start the FastAPI server using the virtual environment's python
+:: Serve first, then open the browser a few seconds later: opening it before
+:: Uvicorn listens used to land on a refused connection.
 echo Starting Uvicorn on port %PORT%...
+start "" /b cmd /c "timeout /t 3 /nobreak >nul & start "" http://localhost:%PORT%"
 .\venv\Scripts\python.exe -m uvicorn app:app --host 127.0.0.1 --port %PORT%
 
 :: Keep window open if the server crashes or stops

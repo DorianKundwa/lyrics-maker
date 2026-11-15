@@ -100,6 +100,20 @@ async def run_align(fn: Callable[..., TR], *args, **kwargs) -> TR:
     return await run_stage("align", fn, *args, **kwargs)
 
 
+def render_timeout() -> float:
+    """Seconds one external render command may run before it is killed.
+
+    A hung FFmpeg or Demucs call used to hold its job slot until the app was
+    restarted; there was no wall-clock limit anywhere. LYRIC_RENDER_TIMEOUT
+    overrides the 30-minute default.
+    """
+    try:
+        seconds = float(os.environ.get("LYRIC_RENDER_TIMEOUT", "1800"))
+    except ValueError:
+        return 1800.0
+    return max(60.0, seconds)
+
+
 def limits() -> dict[str, int]:
     """Current slot counts, for diagnostics."""
     return {kind: limit(kind) for kind in _LIMITS}
