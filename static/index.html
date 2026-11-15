@@ -415,6 +415,23 @@
     animation: fadeUp .5s .1s ease both;
   }
   .live-panel .live-title { white-space: nowrap; }
+  /* How to fill the slots: the form above queues one song per submission. */
+  .live-hint-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 16px;
+    margin: 0 0 14px;
+  }
+  .live-hint {
+    flex: 1 1 280px;
+    margin: 0;
+    font-size: .78rem;
+    line-height: 1.55;
+    color: var(--muted);
+  }
+  .live-hint strong { color: var(--text); font-weight: 600; }
+  .live-hint-row .btn-inline { flex-shrink: 0; }
   /* Slot pills and the board's status message share one row below the section
      label, so the label keeps the divider the numbered sections use. */
   .live-status-row {
@@ -450,6 +467,47 @@
   .pill.run  { color: #7ee2a8; border-color: rgba(126,226,168,.35); background: rgba(16,185,129,.08); }
   .pill.wait { color: var(--gold); border-color: rgba(245,158,11,.35); background: rgba(245,158,11,.07); }
 
+  /* Slot count control: - 3 + */
+  .slot-stepper {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    margin-left: auto;
+    padding: 2px 4px 2px 10px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: rgba(255,255,255,.03);
+  }
+  .slot-stepper-label {
+    font-size: .66rem;
+    font-weight: 600;
+    letter-spacing: 1.2px;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+  .slot-step-btn {
+    width: 24px; height: 24px;
+    display: grid; place-items: center;
+    border: none; border-radius: 50%;
+    background: transparent;
+    color: var(--text);
+    font-family: inherit;
+    font-size: 1rem;
+    line-height: 1;
+    cursor: pointer;
+    transition: background .15s, opacity .15s;
+  }
+  .slot-step-btn:hover:not(:disabled) { background: rgba(255,255,255,.09); }
+  .slot-step-btn:disabled { opacity: .28; cursor: default; }
+  .slot-stepper-value {
+    min-width: 20px;
+    text-align: center;
+    font-family: 'Syne', sans-serif;
+    font-weight: 700;
+    font-size: .84rem;
+    font-variant-numeric: tabular-nums;
+  }
+
   /* One card per render slot. */
   .slots-grid {
     display: grid;
@@ -482,7 +540,13 @@
   .slot-card.is-idle {
     border-style: dashed;
     background: transparent;
+    /* An empty slot has little to say, so it stays compact instead of
+       reserving the height of a full progress card. */
+    min-height: 0;
+    justify-content: center;
+    gap: 10px;
   }
+  .slot-card.is-idle .slot-idle { margin-top: 0; }
   .slot-head {
     display: flex;
     align-items: center;
@@ -606,6 +670,29 @@
     contain-intrinsic-size: auto 320px;
   }
   .job-card:hover { border-color: var(--accent2); transform: translateY(-2px); box-shadow: 0 8px 32px rgba(0,0,0,.35); }
+  .restyle-bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 0 0 14px;
+    padding: 10px 12px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+  }
+  .restyle-label {
+    font-size: .7rem; letter-spacing: .1em; text-transform: uppercase; color: var(--muted);
+  }
+  .restyle-bar select {
+    background: var(--surface); color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 6px 10px; font: inherit; font-size: .78rem;
+  }
+  .job-pick {
+    display: inline-flex; align-items: center; gap: 5px;
+    font-size: .72rem; color: var(--muted); cursor: pointer; user-select: none;
+  }
+  .job-pick input { accent-color: var(--accent2); }
   .job-card.finished { border-left: 3px solid var(--success); }
   .job-card.resumable-card { border-left: 3px solid var(--gold); }
   .job-card.running { border-left: 3px solid var(--accent); }
@@ -924,6 +1011,415 @@
   /* ── Style picker ── */
   .style-cards {
     display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 12px;
+    margin-bottom: 14px;
+    animation: fadeUp .7s .22s ease both;
+    --pv-active: var(--accent);
+    --pv-upcoming: #8b8b96;
+  }
+  .style-card {
+    background: var(--card);
+    border: 1.5px solid var(--border);
+    border-radius: var(--radius);
+    overflow: hidden;
+    cursor: pointer;
+    transition: border-color .2s, transform .15s, box-shadow .2s;
+    display: flex;
+    flex-direction: column;
+    user-select: none;
+  }
+  .style-card:hover { border-color: var(--accent2); transform: translateY(-2px); }
+  .style-card input[type="radio"] {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    opacity: 0;
+    pointer-events: none;
+  }
+  .style-card:focus-within { outline: 2px solid var(--accent2); outline-offset: 2px; }
+  .style-card.sc-selected { border-color: var(--accent2); box-shadow: 0 0 0 2px #7c3aed44; }
+  .style-preview {
+    height: 92px;
+    position: relative;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #05060a;
+    --pv-glow: 18px;
+    --pv-scale: 1;
+    --pv-tracking: .5px;
+    --pv-bar: .82;
+  }
+  .style-preview::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: radial-gradient(circle at 50% 45%, #ffffff12, transparent 68%);
+    pointer-events: none;
+  }
+  .sp-text {
+    position: relative;
+    z-index: 1;
+    font-size: 1.05rem;
+    font-weight: 700;
+    letter-spacing: var(--pv-tracking);
+    color: #fff;
+    text-align: center;
+    line-height: 1.2;
+    padding: 0 8px;
+  }
+  .pv-upper .sp-text { text-transform: uppercase; }
+
+  .style-info { padding: 9px 11px; border-top: 1px solid var(--border); }
+  .style-name  { font-family:'Syne',sans-serif; font-weight:700; font-size:.8rem; color:var(--text); }
+  .style-desc  { font-size:.67rem; color:var(--muted); margin-top:2px; line-height:1.35; }
+
+  /* Classic / centre */
+  .sp-center .sp-text {
+    text-shadow: 0 2px 12px #000, 0 0 2px #000;
+    animation: pvCenter 3.6s ease-in-out infinite;
+  }
+  @keyframes pvCenter {
+    0%, 100% { transform: scale(calc(var(--pv-scale) * .97)); opacity: .92; }
+    16%      { transform: scale(var(--pv-scale)); opacity: 1; }
+    70%      { opacity: 1; }
+  }
+
+  /* Karaoke bar */
+  .sp-bar { align-items: flex-end; justify-content: stretch; }
+  .sp-bar-strip {
+    width: 100%;
+    margin-top: auto;
+    background: rgba(0, 0, 0, calc(var(--pv-bar) * 1.15));
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 12px 0 16px;
+    position: relative;
+    animation: pvBar 3.6s ease-in-out infinite;
+  }
+  .sp-bar-strip::after {
+    content: "";
+    position: absolute;
+    left: 18%; right: 18%; bottom: 7px;
+    height: 3px;
+    background: linear-gradient(90deg, var(--pv-active) 0 55%, #ffffff26 55%);
+  }
+  .sp-hl { color: var(--pv-active); }
+  @keyframes pvBar {
+    0%, 100% { transform: translateY(6px); opacity: .85; }
+    12%, 88% { transform: translateY(0); opacity: 1; }
+  }
+
+  /* Cinematic */
+  .sp-cinematic::before {
+    content: "";
+    position: absolute; left: 0; right: 0; top: 0; height: 15px;
+    background: #000;
+    box-shadow: 0 77px 0 #000;
+    z-index: 2;
+  }
+  .sp-cinematic .sp-text {
+    font-family: Georgia, 'Times New Roman', serif;
+    font-style: italic;
+    font-weight: 400;
+    letter-spacing: .08em;
+    text-shadow: 0 6px 22px #fffc;
+    animation: pvDrift 4.4s ease-in-out infinite;
+  }
+  @keyframes pvDrift {
+    0%, 100% { transform: translateY(5px); opacity: .7; filter: blur(1.2px); }
+    30%, 78% { transform: translateY(0); opacity: 1; filter: blur(0); }
+  }
+
+  /* Minimal */
+  .sp-minimal { align-items: flex-end; justify-content: center; padding-bottom: 17px; }
+  .sp-minimal .sp-text {
+    font-family: 'DM Sans', sans-serif;
+    font-weight: 500;
+    font-size: .7rem;
+    letter-spacing: .18em;
+    color: #ffffffe0;
+    animation: pvMinimal 4s ease-in-out infinite;
+  }
+  .sp-minimal::before {
+    content: "";
+    position: absolute;
+    bottom: 12px; left: 30%; right: 30%;
+    height: 1px;
+    background: var(--pv-active);
+    opacity: .5;
+  }
+  @keyframes pvMinimal { 0%,100%{opacity:.55} 35%,70%{opacity:1} }
+
+  /* Bold pop / kinetic */
+  .sp-kinetic .sp-text {
+    font-size: 1.25rem;
+    letter-spacing: .02em;
+    text-shadow: 0 0 2px #000, 0 3px 0 #000;
+    animation: pvKinetic 3.6s cubic-bezier(.2,1.6,.4,1) infinite;
+  }
+  @keyframes pvKinetic {
+    0%   { transform: scale(1.22) translateX(-4px); }
+    12%  { transform: scale(1) translateX(0); }
+    100% { transform: scale(1); }
+  }
+
+  /* Neon */
+  .sp-neon .sp-text { animation: pvNeon 2.6s ease-in-out infinite; }
+  @keyframes pvNeon {
+    0%, 100% { text-shadow: 0 0 4px var(--pv-active), 0 0 var(--pv-glow) var(--pv-active); }
+    50%      { text-shadow: 0 0 8px var(--pv-active), 0 0 calc(var(--pv-glow) * 1.6) var(--pv-active); }
+  }
+
+  /* Two-line */
+  .sp-two { flex-direction: column; gap: 8px; }
+  .sp-two .sp-cur  { font-size: .95rem; text-shadow: 0 2px 8px #000; animation: pvCur 3.6s ease infinite; }
+  .sp-two .sp-next { font-size: .78rem; color: var(--pv-upcoming); opacity: .6; }
+  @keyframes pvCur { 0%,100%{transform:translateY(3px);opacity:.7} 20%,80%{transform:translateY(0);opacity:1} }
+
+  /* Teleprompter */
+  .sp-teleprompter { flex-direction: column; gap: 2px; padding: 6px 0; }
+  .sp-fl-line { font-size: .62rem; letter-spacing: .04em; color: #fff; position: relative; z-index: 1; }
+  .sp-fl-past { opacity: .32; }
+  .sp-fl-cur  { opacity: 1; color: var(--pv-active); font-weight: 700; }
+  .sp-fl-next { opacity: .55; }
+  .sp-fl-far  { opacity: .28; font-size: .58rem; }
+
+  /* Word pop */
+  .sp-word .sp-text {
+    font-size: 1.5rem;
+    letter-spacing: .06em;
+    animation: pvWord 2.8s cubic-bezier(.2,1.7,.4,1) infinite;
+  }
+  @keyframes pvWord { 0% { transform: scale(1.15); opacity: .4 } 14% { transform: scale(1); opacity: 1 } 100% { opacity: 1 } }
+
+  /* Stacked */
+  .sp-stack { flex-direction: column; align-items: flex-start; padding-left: 14px; gap: 3px; }
+  .sp-stack .sp-row { font-size: .64rem; color: #fff; opacity: .35; }
+  .sp-stack .sp-row.cur { font-size: .95rem; opacity: 1; color: var(--pv-active); font-weight: 700; }
+
+  /* Quote card */
+  .sp-quote { flex-direction: column; gap: 8px; }
+  .sp-quote .sp-text {
+    font-family: Georgia, 'Times New Roman', serif;
+    font-style: italic;
+    font-weight: 400;
+    font-size: .95rem;
+    animation: pvQuote 4.2s ease-in-out infinite;
+  }
+  .sp-quote::before, .sp-quote::after {
+    content: "";
+    width: 58%;
+    height: 1px;
+    background: #ffffff59;
+    position: absolute; left: 21%;
+    z-index: 1;
+  }
+  .sp-quote::before { top: 18px; }
+  .sp-quote::after  { bottom: 18px; }
+  @keyframes pvQuote { 0%,100%{opacity:.5;transform:translateY(2px)} 30%,75%{opacity:1;transform:translateY(0)} }
+
+  /* VHS */
+  .sp-vhs .sp-text {
+    font-family: Consolas, monospace;
+    text-shadow: -2px 0 rgba(255, 60, 100, .85), 2px 0 rgba(60, 220, 255, .85);
+    animation: pvVhs 3s steps(3, end) infinite;
+  }
+  .sp-vhs::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: repeating-linear-gradient(to bottom, rgba(0,0,0,.4) 0 2px, transparent 2px 5px);
+    z-index: 2;
+    pointer-events: none;
+  }
+  @keyframes pvVhs { 0%{transform:translateX(-2px)} 50%{transform:translateX(2px)} 100%{transform:translateX(-1px)} }
+
+  /* Fine-tune panel */
+  .style-tune {
+    background: var(--card);
+    border: 1.5px solid var(--border);
+    border-radius: var(--radius);
+    padding: 14px 16px 16px;
+    margin-bottom: 16px;
+  }
+  .style-tune-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 10px;
+    font-family: 'Syne', sans-serif;
+    font-weight: 700;
+    font-size: .82rem;
+    color: var(--text);
+  }
+  .style-presets {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 0 0 12px;
+  }
+  .style-presets-label {
+    font-size: .7rem;
+    letter-spacing: .1em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+  .style-presets-list { display: flex; flex-wrap: wrap; gap: 6px; }
+  .preset-chip {
+    display: inline-flex;
+    align-items: center;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    overflow: hidden;
+  }
+  .preset-apply {
+    background: none;
+    border: 0;
+    color: var(--text);
+    font-size: .76rem;
+    padding: 5px 10px;
+    cursor: pointer;
+  }
+  .preset-apply:hover { color: var(--accent2); }
+  .preset-mini {
+    background: none;
+    border: 0;
+    border-left: 1px solid var(--border);
+    color: var(--muted);
+    font-size: .7rem;
+    padding: 5px 7px;
+    cursor: pointer;
+  }
+  .preset-mini:hover { color: var(--accent2); }
+  .style-presets-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+  .style-tune-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 12px 18px;
+  }
+  .style-preview-media {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin: 0 0 10px;
+    font-size: .74rem;
+    color: var(--muted);
+  }
+  .preview-media-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    cursor: pointer;
+    color: var(--text);
+  }
+  .preview-media-name { opacity: .8; }
+  .style-preview-live {
+    position: relative;
+    margin: 0 0 14px;
+    border-radius: 12px;
+    overflow: hidden;
+    background: #05060a;
+    border: 1px solid var(--border);
+    aspect-ratio: 16 / 9;
+    max-height: 260px;
+  }
+  .style-preview-live video {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    transition: opacity .2s ease;
+  }
+  .style-preview-live.loading video { opacity: .55; }
+  .style-preview-live-note {
+    position: absolute;
+    left: 8px;
+    bottom: 8px;
+    font-size: .66rem;
+    letter-spacing: .04em;
+    color: #fff;
+    background: #000000a8;
+    border: 1px solid #ffffff1f;
+    padding: 3px 8px;
+    border-radius: 999px;
+  }
+  .style-preview-live-note.busy { animation: pulse 1.2s ease-in-out infinite; }
+  .tune-group {
+    grid-column: 1 / -1;
+    font-size: .66rem;
+    letter-spacing: .12em;
+    text-transform: uppercase;
+    color: var(--muted);
+    margin-top: 2px;
+  }
+  .tune-group:first-child { margin-top: 0; }
+  .tune-row { display: flex; flex-direction: column; gap: 5px; }
+  .tune-row > label,
+  .tune-row > .tune-label {
+    font-size: .72rem;
+    color: var(--muted);
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .tune-row output { color: var(--accent2); font-variant-numeric: tabular-nums; }
+  .tune-row input[type="range"] { width: 100%; accent-color: var(--accent); }
+  .tune-row select {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    color: var(--text);
+    padding: 6px 8px;
+    font-family: 'DM Sans', sans-serif;
+    font-size: .76rem;
+    outline: none;
+  }
+  .tune-row.tune-toggle { flex-direction: row; align-items: center; gap: 8px; }
+  .tune-row.tune-toggle input { accent-color: var(--accent); }
+  .tune-row.tune-toggle label { font-size: .74rem; color: var(--text); }
+
+  @media (max-width: 900px) {
+    .style-cards { grid-template-columns: repeat(3, 1fr); }
+    .style-tune-grid { grid-template-columns: repeat(2, 1fr); }
+  }
+
+  /* ── Responsive ── */
+  @media (max-width: 640px) {
+    .upload-grid, .upload-grid.three, .meta-row, .results-grid {
+      grid-template-columns: 1fr;
+    }
+    .wrapper { padding: 28px 18px 64px; }
+    .live-panel { padding: 18px 16px 22px; }
+    .slots-grid { grid-template-columns: 1fr; }
+    .queue-row { flex-wrap: wrap; }
+    .section-label { font-size: .78rem; }
+    .field-group--wide { grid-column: auto; }
+  }
+
+  /* Honour the OS "reduce motion" setting: keep the UI usable, drop the drift. */
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: .01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: .01ms !important;
+      scroll-behavior: auto !important;
+    }
+    .job-card:hover { transform: none; }
+    .drop-zone:hover, .drop-zone.dragover { transform: none; }
+    .btn-process:hover { transform: none; }
+  }
+
+  /* ── Style picker ── */
+  .style-cards {
+    display: grid;
     grid-template-columns: repeat(3, 1fr);
     gap: 14px;
     margin-bottom: 16px;
@@ -941,7 +1437,14 @@
     user-select: none;
   }
   .style-card:hover { border-color: var(--accent2); transform: translateY(-2px); }
-  .style-card input[type="radio"] { display: none; }
+  .style-card input[type="radio"] {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    opacity: 0;
+    pointer-events: none;
+  }
+  .style-card:focus-within { outline: 2px solid var(--accent2); outline-offset: 2px; }
   .style-card.sc-selected {
     border-color: var(--accent2);
     box-shadow: 0 0 0 2px #7c3aed44;
@@ -1053,7 +1556,7 @@
   <header>
     <div class="logo-badge">🎵 LyricForge</div>
     <h1>Turn Any Song Into<br>a Lyrics Video</h1>
-    <p class="subtitle">Upload your audio, lyrics, and artwork — we'll render a synced lyrics video, clean instrumental, and YouTube thumbnail automatically.</p>
+    <p class="subtitle">Upload your audio, lyrics, and artwork — we'll render a synced lyrics video and YouTube thumbnail, plus a clean instrumental video if you want one.</p>
   </header>
 
   <!-- Form -->
@@ -1230,6 +1733,11 @@
           <option value="Arial">Arial</option>
           <option value="Edo">Edo</option>
           <option value="Impact">Impact</option>
+          <option value="Bebas Neue">Bebas Neue</option>
+          <option value="Anton">Anton</option>
+          <option value="Lato">Lato</option>
+          <option value="Georgia">Georgia</option>
+          <option value="Consolas">Consolas</option>
           <option value="Times New Roman">Times New Roman</option>
         </select>
       </div>
@@ -1250,6 +1758,14 @@
         </select>
       </div>
       <div class="field-group">
+        <label for="stem_quality">Vocal Isolation Quality</label>
+        <select id="stem_quality" name="stem_quality" style="background:var(--card); border:1px solid var(--border); border-radius:10px; color:var(--text); padding:12px 16px; outline:none; font-family:'DM Sans', sans-serif;">
+          <option value="standard" selected>Standard</option>
+          <option value="high">High accuracy (much slower on CPU)</option>
+        </select>
+        <div id="stem_quality_hint" style="font-size:12px; opacity:.65; margin-top:6px;">Applies to Demucs only. High accuracy averages four models and can take several minutes per song.</div>
+      </div>
+      <div class="field-group">
         <label for="language">Vocal Language</label>
         <select id="language" name="language" style="background:var(--card); border:1px solid var(--border); border-radius:10px; color:var(--text); padding:12px 16px; outline:none; font-family:'DM Sans', sans-serif;">
           <option value="en" selected>English</option>
@@ -1266,106 +1782,52 @@
         <input type="checkbox" id="word_highlight" name="word_highlight" checked>
         <label for="word_highlight">Enable Word-by-Word Karaoke Highlighting</label>
       </div>
+      <div class="field-group field-group--wide">
+        <input type="checkbox" id="render_instrumental" name="render_instrumental" checked>
+        <label for="render_instrumental">Render instrumental video <span style="opacity:.6; font-weight:400;">(background image + clean instrumental)</span></label>
+      </div>
     </div>
 
     <!-- Step 5: Lyrics Style -->
     <div class="section-label" style="margin-top:28px"><span class="num">5</span> Lyrics Style</div>
-    <div class="style-cards" id="styleCards">
+    <div class="style-presets" id="stylePresets" hidden>
+      <span class="style-presets-label">My presets</span>
+      <div class="style-presets-list" id="stylePresetsList"></div>
+      <div class="style-presets-actions">
+        <button type="button" class="btn-inline" id="presetExport">Export</button>
+        <button type="button" class="btn-inline" id="presetImportBtn">Import</button>
+        <input type="file" id="presetImport" accept="application/json,.json" hidden>
+        <span class="inline-status" id="presetStatus"></span>
+      </div>
+    </div>
+    <div class="style-cards" id="styleCards"></div>
+    <input type="hidden" id="style_options" name="style_options" value="{}">
 
-      <label class="style-card sc-selected" id="sc-classic">
-        <input type="radio" name="lyric_style" value="classic" checked>
-        <div class="style-preview sp-classic">
-          <span class="sp-text">Lyrics Here</span>
-        </div>
-        <div class="style-info">
-          <div class="style-name">Classic</div>
-          <div class="style-desc">Bold, centered, black outline</div>
-        </div>
-      </label>
-
-      <label class="style-card" id="sc-karaoke_bar">
-        <input type="radio" name="lyric_style" value="karaoke_bar">
-        <div class="style-preview sp-karaoke-bar">
-          <div class="sp-bar">
-            <span class="sp-text"><span class="sp-highlight">Lyrics</span> Here</span>
-          </div>
-        </div>
-        <div class="style-info">
-          <div class="style-name">Karaoke Bar</div>
-          <div class="style-desc">Dark strip at bottom</div>
-        </div>
-      </label>
-
-      <label class="style-card" id="sc-cinematic">
-        <input type="radio" name="lyric_style" value="cinematic">
-        <div class="style-preview sp-cinematic">
-          <span class="sp-text">Lyrics Here</span>
-        </div>
-        <div class="style-info">
-          <div class="style-name">Cinematic</div>
-          <div class="style-desc">Italic, slides up, deep shadow</div>
-        </div>
-      </label>
-
-      <label class="style-card" id="sc-minimal">
-        <input type="radio" name="lyric_style" value="minimal">
-        <div class="style-preview sp-minimal">
-          <span class="sp-text">Lyrics Here</span>
-        </div>
-        <div class="style-info">
-          <div class="style-name">Minimal</div>
-          <div class="style-desc">Small, clean, bottom corner</div>
-        </div>
-      </label>
-
-      <label class="style-card" id="sc-bold">
-        <input type="radio" name="lyric_style" value="bold">
-        <div class="style-preview sp-bold">
-          <span class="sp-text">Lyrics Here</span>
-        </div>
-        <div class="style-info">
-          <div class="style-name">Bold Pop</div>
-          <div class="style-desc">Thick outline, high contrast snap</div>
-        </div>
-      </label>
-
-      <label class="style-card" id="sc-neon">
-        <input type="radio" name="lyric_style" value="neon">
-        <div class="style-preview sp-neon">
-          <span class="sp-text">Lyrics Here</span>
-        </div>
-        <div class="style-info">
-          <div class="style-name">Neon Glow</div>
-          <div class="style-desc">Colored halo glow, dual layer</div>
-        </div>
-      </label>
-
-      <label class="style-card" id="sc-two_line">
-        <input type="radio" name="lyric_style" value="two_line">
-        <div class="style-preview sp-two-line">
-          <div class="sp-cur"><span class="sp-text">Current Line</span></div>
-          <div class="sp-next"><span class="sp-text">Next Line</span></div>
-        </div>
-        <div class="style-info">
-          <div class="style-name">Two-Line</div>
-          <div class="style-desc">Current + next line always visible</div>
-        </div>
-      </label>
-
-      <label class="style-card" id="sc-full_lyrics">
-        <input type="radio" name="lyric_style" value="full_lyrics">
-        <div class="style-preview sp-full-lyrics">
-          <div class="sp-fl-line sp-fl-past">Previous line</div>
-          <div class="sp-fl-line sp-fl-cur">&#9654; Current Line</div>
-          <div class="sp-fl-line sp-fl-next">Next line here</div>
-          <div class="sp-fl-line sp-fl-far">Further ahead</div>
-        </div>
-        <div class="style-info">
-          <div class="style-name">Full Lyrics</div>
-          <div class="style-desc">Rolling 4-line teleprompter view</div>
-        </div>
-      </label>
-
+    <!-- Per-style fine-tune controls, built from /api/style_specs -->
+    <div class="style-tune" id="styleTune" hidden>
+      <div class="style-tune-head">
+        <span id="styleTuneTitle">Fine-tune</span>
+        <span style="display:flex; gap:8px;">
+          <button type="button" class="btn-inline" id="styleSavePreset">★ Save as preset</button>
+          <button type="button" class="btn-inline" id="styleReset">Reset to defaults</button>
+        </span>
+      </div>
+      <div class="style-preview-media">
+        <label class="preview-media-toggle">
+          <input type="checkbox" id="previewUseMedia">
+          Use my background
+        </label>
+        <input type="file" id="previewMediaFile" accept="image/*" hidden>
+        <span class="preview-media-name" id="previewMediaName">Gradient backdrop</span>
+        <button type="button" class="btn-inline" id="previewMediaClear" hidden>Clear</button>
+      </div>
+      <div class="style-preview-live" id="stylePreviewLive" hidden role="group"
+           aria-label="Style sample preview">
+        <video id="stylePreviewVideo" muted playsinline loop autoplay preload="metadata"
+               aria-label="Sample render of the selected lyric style"></video>
+        <div class="style-preview-live-note" id="stylePreviewNote" aria-live="polite">Sample render</div>
+      </div>
+      <div class="style-tune-grid" id="styleTuneGrid"></div>
     </div>
 
     <!-- Step 6: Lyric Colors -->
@@ -1400,7 +1862,7 @@
 
     <!-- CTA -->
     <button type="submit" class="btn-process" id="btnProcess">
-      ⚡ Generate Lyrics Video, Instrumental & Thumbnail
+      ⚡ Generate Lyrics Video & Thumbnail
     </button>
 
   </form>
@@ -1410,8 +1872,22 @@
     <div class="section-label" style="margin-top:0;">
       <span class="num">⚡</span> <span class="live-title">Concurrent jobs</span>
     </div>
+    <div class="live-hint-row">
+      <p class="live-hint">
+        Fill in the form above and submit to take the next free slot —
+        <strong>each song renders at the same time</strong>, up to <span id="liveLimit">3</span> at once. Queue another
+        while one is rendering: anything past the last slot waits in the queue below.
+      </p>
+      <button type="button" class="btn-inline" id="btnQueueAnother">＋ Queue another song</button>
+    </div>
     <div class="live-status-row">
       <div class="live-pills" id="livePills"></div>
+      <div class="slot-stepper" id="slotStepper" role="group" aria-label="Songs rendering at once">
+        <span class="slot-stepper-label">Slots</span>
+        <button type="button" class="slot-step-btn" data-step="-1" aria-label="Fewer slots">−</button>
+        <span class="slot-stepper-value" id="slotStepperValue" aria-live="polite">3</span>
+        <button type="button" class="slot-step-btn" data-step="1" aria-label="More slots">+</button>
+      </div>
       <span class="inline-status" id="liveStatus"></span>
     </div>
     <div class="slots-grid" id="slotsGrid"></div>
@@ -1449,11 +1925,19 @@
       <button type="button" id="btnRefreshJobs" class="btn-inline" style="margin-left:auto; font-size:.75rem; padding:6px 12px; border-radius:8px;">↻ Refresh</button>
       <span class="inline-status" id="jobsStatus"></span>
     </div>
+    <div class="restyle-bar" id="restyleBar" hidden>
+      <span class="restyle-label">Restyle finished videos</span>
+      <select id="restyleStyle" aria-label="Restyle style"></select>
+      <button type="button" class="btn-inline" id="restyleSelectAll">Select all</button>
+      <button type="button" class="btn-inline" id="restyleApply">Restyle selected</button>
+      <span class="inline-status" id="restyleStatus"></span>
+    </div>
     <div id="jobsGrid" class="jobs-grid"></div>
   </div>
 
 </div>
 
+<script src="/static/style_tune.js"></script>
 <script>
 // ── Drop-zone interactivity ────────────────────────────────────────────────
 function updateAudioPreview(inputId, wrapId, audioId) {
@@ -1535,6 +2019,8 @@ const resultsGrid   = document.getElementById('resultsGrid');
 
 let currentJobId = null;
 let pollActive = false;
+// Incremented for every new watcher, so an older poll loop stops by itself.
+let _watchToken = 0;
 let resumeJobId = null;
 let _originalTitle = document.title;
 let _titleFlashInterval = null;
@@ -1544,6 +2030,10 @@ const jobsControls = document.getElementById('jobsControls');
 const jobsGrid     = document.getElementById('jobsGrid');
 const jobsStatus   = document.getElementById('jobsStatus');
 const btnRefreshJobs = document.getElementById('btnRefreshJobs');
+const liveStatus   = document.getElementById('liveStatus');
+const liveLimit    = document.getElementById('liveLimit');
+const slotStepper  = document.getElementById('slotStepper');
+const slotStepperValue = document.getElementById('slotStepperValue');
 
 let jobsLoaded = false;
 
@@ -1591,7 +2081,8 @@ function cardClasses(status, resumable) {
 const STYLE_LABELS = {
   classic: 'Classic', karaoke_bar: 'Karaoke Bar', cinematic: 'Cinematic',
   minimal: 'Minimal', bold: 'Bold Pop', neon: 'Neon Glow',
-  two_line: 'Two-Line', full_lyrics: 'Full Lyrics',
+  two_line: 'Two-Line', full_lyrics: 'Full Lyrics', word_pop: 'Word Pop',
+  stacked: 'Stacked', quote: 'Quote Card', vhs: 'VHS',
 };
 
 function renderJobs(jobs) {
@@ -1599,7 +2090,19 @@ function renderJobs(jobs) {
     jobsGrid.innerHTML = '';
     return;
   }
-  const entries = Object.entries(jobs);
+  // Finished jobs whose outputs were cleaned up are dropped by the server; this
+  // guard keeps stale payloads from painting dead "Files expired" cards too.
+  const entries = Object.entries(jobs).filter(([, job]) => {
+    if (!job || typeof job !== 'object') return false;
+    if (job.status !== 'complete') return true;
+    return Array.isArray(job.available_files) && job.available_files.length > 0;
+  });
+  const restyleBarEl = document.getElementById('restyleBar');
+  if (restyleBarEl) {
+    restyleBarEl.hidden = !entries.some(([, job]) => job.status === 'complete'
+      && Array.isArray(job.available_files) && job.available_files.includes('lyrics_video'));
+  }
+
   if (!entries.length) {
     jobsGrid.innerHTML = `<div style="grid-column:1/-1; display:flex; flex-direction:column; align-items:center; gap:14px; padding:48px 24px; color:var(--muted); text-align:center;">
       <div style="font-size:2.5rem; opacity:.35;">📂</div>
@@ -1700,6 +2203,12 @@ function renderJobs(jobs) {
     if (finished && (hasVideo || hasInst)) {
       actions.push(`<button type="button" class="btn-sm btn-sm-dl" data-action="download" data-jid="${eid}">⬇ Download</button>`);
     }
+    if (finished && hasVideo) {
+      actions.push(`<label class="job-pick" title="Select this video for restyling"><input type="checkbox" data-action="pick" data-jid="${eid}"> Restyle</label>`);
+    }
+    if (finished && job.restyled) {
+      actions.push(`<button type="button" class="btn-sm btn-sm-dl" data-action="restyled" data-jid="${eid}">⬇ Restyled</button>`);
+    }
     if (resumable) {
       actions.push(`<button type="button" class="btn-sm btn-ghost" data-action="resume" data-jid="${eid}">↻ Resume</button>`);
     }
@@ -1740,6 +2249,8 @@ function attachJobCardHandlers() {
       if (jid) window.open(`/editor?job_id=${encodeURIComponent(jid)}`, '_blank');
     } else if (action === 'download') {
       if (jid) window.open(`/api/jobs/${encodeURIComponent(jid)}/download-all`, '_blank');
+    } else if (action === 'restyled') {
+      if (jid) window.open(`/api/download_restyled/${encodeURIComponent(jid)}`, '_blank');
     } else if (action === 'Resume') {
       // Legacy cards
       if (jid) onResumeJob(jid);
@@ -1752,6 +2263,50 @@ function attachJobCardHandlers() {
     }
   });
 }
+
+// ── Batch restyle of finished videos ────────────────────────────────────
+const restyleStyle = document.getElementById('restyleStyle');
+const restyleStatus = document.getElementById('restyleStatus');
+
+function setRestyleStatus(text) {
+  if (!restyleStatus) return;
+  restyleStatus.textContent = text;
+  clearTimeout(setRestyleStatus._timer);
+  setRestyleStatus._timer = setTimeout(() => { restyleStatus.textContent = ''; }, 6000);
+}
+
+async function restyleSelected() {
+  const ids = Array.from(jobsGrid.querySelectorAll('input[data-action="pick"]:checked'))
+    .map(input => input.dataset.jid);
+  if (!ids.length) {
+    setRestyleStatus('Select at least one finished video.');
+    return;
+  }
+  const button = document.getElementById('restyleApply');
+  if (button) button.disabled = true;
+  try {
+    const res = await fetch('/api/jobs/restyle', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ job_ids: ids, lyric_style: restyleStyle ? restyleStyle.value : 'classic' }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Could not start the restyle.');
+    const skipped = Array.isArray(data.skipped) ? data.skipped.length : 0;
+    setRestyleStatus(`Restyling ${data.queued.length}${skipped ? ` · skipped ${skipped}` : ''} — download links appear when done.`);
+    setTimeout(() => { refreshJobs().catch(() => {}); }, 2000);
+    setTimeout(() => { refreshJobs().catch(() => {}); }, 12000);
+  } catch (err) {
+    setRestyleStatus(err.message);
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+document.getElementById('restyleSelectAll')?.addEventListener('click', () => {
+  jobsGrid.querySelectorAll('input[data-action="pick"]').forEach(input => { input.checked = true; });
+});
+document.getElementById('restyleApply')?.addEventListener('click', restyleSelected);
 
 async function onResumeJob(jobId) {
   btnResume.disabled = true;
@@ -1839,22 +2394,29 @@ function renderConcurrent(jobs, slots) {
     .sort((a, b) => (Number(a[1].queue_position) || 0) - (Number(b[1].queue_position) || 0));
 
   const limit = Math.max(1, Number(slots && slots.limit) || 3);
+  const minSlots = Math.max(1, Number(slots && slots.min) || 1);
+  const maxSlots = Math.max(limit, Number(slots && slots.max) || 4);
+
+  // Lowering the limit while songs render leaves more runners than slots; draw a
+  // card for each, so no active song disappears from the board.
+  const highestSlot = running.reduce((top, [, job]) => Math.max(top, Number(job.slot) || 0), 0);
+  const slotCount = Math.max(limit, highestSlot);
 
   // Real slot ids come from the server; older records without one fill the gaps.
   const bySlot = new Map();
   const unassigned = [];
   running.forEach(entry => {
     const slot = Number(entry[1].slot);
-    if (slot >= 1 && slot <= limit && !bySlot.has(slot)) bySlot.set(slot, entry);
+    if (slot >= 1 && slot <= slotCount && !bySlot.has(slot)) bySlot.set(slot, entry);
     else unassigned.push(entry);
   });
-  for (let slot = 1; slot <= limit && unassigned.length; slot++) {
+  for (let slot = 1; slot <= slotCount && unassigned.length; slot++) {
     if (!bySlot.has(slot)) bySlot.set(slot, unassigned.shift());
   }
 
   const now = Date.now() / 1000;
   const cards = [];
-  for (let slot = 1; slot <= limit; slot++) {
+  for (let slot = 1; slot <= slotCount; slot++) {
     const entry = bySlot.get(slot);
     if (!entry) {
       cards.push(`
@@ -1895,10 +2457,19 @@ function renderConcurrent(jobs, slots) {
   }
   grid.innerHTML = cards.join('');
 
+  const overLimit = running.length > limit;
   pills.innerHTML =
-    `<span class="pill run">▶ ${running.length} of ${limit} slots rendering</span>` +
+    `<span class="pill run">▶ ${overLimit
+      ? `${running.length} rendering · limit ${limit}`
+      : `${running.length} of ${limit} slots rendering`}</span>` +
     (queued.length ? `<span class="pill wait">⏳ ${queued.length} waiting</span>` : '') +
     (!running.length && !queued.length ? '<span class="pill">All slots free</span>' : '');
+  if (liveLimit) liveLimit.textContent = String(limit);
+  syncSlotStepper(limit, minSlots, maxSlots);
+  // Songs that can start right away when a slot is raised.
+  if (overLimit && queued.length === 0) {
+    pills.innerHTML += '<span class="pill wait">Lowered — current songs finish first</span>';
+  }
 
   if (!queued.length) {
     queueBlock.innerHTML = '';
@@ -1938,12 +2509,103 @@ function tickSince() {
 }
 setInterval(tickSince, 1000);
 
+/** Say where the new song landed and invite the next one. */
+function announceQueued(jobId) {
+  const job = (lastJobsPayload.jobs || {})[jobId] || {};
+  const limit = Math.max(1, Number(lastJobsPayload.slots && lastJobsPayload.slots.limit) || 3);
+  const where = job.slot
+    ? `Slot ${job.slot} of ${limit}`
+    : (job.queue_position ? `#${job.queue_position} in the queue` : 'Queued');
+  liveStatus.className = 'inline-status ok';
+  liveStatus.textContent = `${where} — fill the form again to use the remaining slots.`;
+}
+
+/** Clear the per-song fields after queueing, keeping the render settings. */
+function clearSongFields() {
+  ['title', 'artist', 'ytUrl'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.value = '';
+  });
+  const lyricsText = document.getElementById('lyrics_text');
+  if (lyricsText) lyricsText.value = '';
+  ['audio', 'outro', 'background', 'lyrics'].forEach(id => {
+    const input = document.getElementById(id);
+    if (!input) return;
+    input.value = '';
+    const zone = input.closest('.drop-zone');
+    if (zone) {
+      zone.classList.remove('filled');
+      const fn = zone.querySelector('.dz-filename');
+      if (fn) fn.textContent = '';
+    }
+  });
+  updateAudioPreview('audio', 'prev-wrap-audio', 'audio-preview-audio');
+  updateAudioPreview('outro', 'prev-wrap-outro', 'audio-preview-outro');
+  ['lyricsStatus', 'ytStatus'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) { el.textContent = ''; el.className = 'inline-status'; }
+  });
+  const title = document.getElementById('title');
+  if (title) title.focus({ preventScroll: true });
+}
+
+/** Show the current slot count and disable the arrows at either end. */
+function syncSlotStepper(limit, minSlots, maxSlots) {
+  if (!slotStepper || !slotStepperValue) return;
+  slotStepperValue.textContent = String(limit);
+  slotStepper.querySelectorAll('button[data-step]').forEach(btn => {
+    const step = Number(btn.dataset.step);
+    btn.disabled = step < 0 ? limit <= minSlots : limit >= maxSlots;
+  });
+  slotStepper.title = `Songs rendering at once (${limit} of ${maxSlots})`;
+}
+
+// − / + change how many songs render at once, even while songs are running.
+if (slotStepper) {
+  slotStepper.addEventListener('click', async (event) => {
+    const btn = event.target.closest('button[data-step]');
+    if (!btn) return;
+    const step = Number(btn.dataset.step);
+    const current = Number(slotStepperValue.textContent) || 3;
+    const maxSlots = Number(lastJobsPayload.slots && lastJobsPayload.slots.max) || 4;
+    const next = Math.max(1, Math.min(maxSlots, current + step));
+    if (next === current) return;
+
+    slotStepper.querySelectorAll('button[data-step]').forEach(b => { b.disabled = true; });
+    try {
+      const res = await fetch('/api/settings/concurrency', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ slots: next }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Could not change the slot count.');
+      liveStatus.className = 'inline-status ok';
+      liveStatus.textContent = next > current
+        ? `Now rendering up to ${next} songs at once.`
+        : `Limit set to ${next} — songs already rendering finish first.`;
+      await refreshJobs();
+    } catch (err) {
+      liveStatus.className = 'inline-status err';
+      liveStatus.textContent = err.message || 'Could not change the slot count.';
+      syncSlotStepper(current, 1, maxSlots);
+    }
+  });
+}
+
+// Jump from the board back to the form to queue the next song.
+document.getElementById('btnQueueAnother').addEventListener('click', () => {
+  form.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  const title = document.getElementById('title');
+  if (title) setTimeout(() => title.focus({ preventScroll: true }), 350);
+});
+
 // Stop a running song or drop a queued one straight from the board.
 document.getElementById('livePanel').addEventListener('click', async (event) => {
   const btn = event.target.closest('button[data-action="cancel"]');
   if (!btn) return;
   const jid = btn.dataset.jid;
-  const status = document.getElementById('liveStatus');
+  const status = liveStatus;
   btn.disabled = true;
   status.className = 'inline-status';
   status.textContent = 'Stopping…';
@@ -1961,8 +2623,7 @@ document.getElementById('livePanel').addEventListener('click', async (event) => 
 });
 
 async function refreshJobs() {
-  jobsStatus.textContent = '';
-  try {
+  jobsStatus.textContent = '';  try {
     const res = await fetch('/api/jobs');
     if (!res.ok) throw new Error('Could not load job history.');
     applyJobsPayload(await res.json());
@@ -2149,7 +2810,7 @@ btnCancel.addEventListener('click', async () => {
     return;
   }
   pollActive = false; // Stop polling
-  
+
   stopPolling('Job cancelled by user.', null);
 });
 
@@ -2290,6 +2951,17 @@ function toggleLyricsMode() {
   }
 }
 
+// The quality choice only applies to Demucs; grey it out for the other engines.
+const stemEngineSelect = document.getElementById('stem_engine');
+const stemQualitySelect = document.getElementById('stem_quality');
+function syncStemQualityState() {
+  const usesDemucs = stemEngineSelect.value === 'demucs';
+  stemQualitySelect.disabled = !usesDemucs;
+  stemQualitySelect.style.opacity = usesDemucs ? '1' : '.45';
+}
+stemEngineSelect.addEventListener('change', syncStemQualityState);
+syncStemQualityState();
+
 form.addEventListener('submit', async e => {
   e.preventDefault();
   errorBanner.classList.remove('visible');
@@ -2297,7 +2969,12 @@ form.addEventListener('submit', async e => {
   btnResume.style.display = 'none';
   resumeJobId = null;
 
+  // Persist the fine-tune values: the hidden input is what the server reads.
+  styleOptionsInput.value = JSON.stringify(styleValues);
   const fd = new FormData(form);
+  // Unchecked checkboxes are absent from FormData, which would fall back to
+  // the server's True default, so send the choice explicitly.
+  fd.set('render_instrumental', document.getElementById('render_instrumental').checked ? 'true' : 'false');
 
   // Don't append empty outro
   const outroFile = document.getElementById('outro').files[0];
@@ -2333,12 +3010,18 @@ form.addEventListener('submit', async e => {
     const { job_id, error } = await res.json();
     if (error || !job_id) throw new Error(error || 'Unknown error');
     
+    // The job belongs to the board now. Free the form straight away so the next
+    // song can be submitted while this one renders — that is what fills the slots.
     currentJobId = job_id;
     pollActive = true;
     btnCancel.style.display = 'block';
     requestNotificationPermission(); // ask for desktop notification permission
-    
-    await pollStatus(job_id);
+    btnProcess.disabled = false;
+    btnProcess.textContent = '⚡ Queue another song';
+    await refreshJobs();
+    announceQueued(job_id);
+    clearSongFields();
+    pollStatus(job_id); // not awaited: the board shows every slot meanwhile
   } catch (err) {
     showError(err.message);
     btnCancel.style.display = 'none';
@@ -2353,6 +3036,7 @@ const MAX_POLL_FAILURES = 5;
 // Ends polling, clears the job, and shows the message. Used for every failure path.
 function stopPolling(message, resumeId = null, resumable = false) {
   pollActive = false;
+  _watchToken += 1;   // any other poll loop notices and exits
   currentJobId = null;
   btnCancel.style.display = 'none';
   // A cancelled job that is still resumable should surface the Resume control when
@@ -2367,11 +3051,11 @@ function stopPolling(message, resumeId = null, resumable = false) {
   showError(message, resumable);
 }
 
-async function pollStatus(jobId) {
+async function pollStatus(jobId, token = ++_watchToken) {
   let failures = 0;
-  while (pollActive) {
+  while (token === _watchToken && pollActive) {
     await sleep(1500);
-    if (!pollActive) break;
+    if (token !== _watchToken || !pollActive) break;
 
     let res = null;
     let data = null;
@@ -2475,16 +3159,510 @@ function showResults(jobId, fileKeys) {
       </div>`;
 }
 
-// ── Style card selection ───────────────────────────────────────────────────
-const styleCards = document.querySelectorAll('.style-card');
-styleCards.forEach(card => {
-  card.addEventListener('click', () => {
-    styleCards.forEach(c => c.classList.remove('sc-selected'));
-    card.classList.add('sc-selected');
-    const radio = card.querySelector('input[type="radio"]');
-    if (radio) radio.checked = true;
+// ── Style picker, built from /api/style_specs ────────────────────────────
+const styleGrid = document.getElementById('styleCards');
+const tunePanel = document.getElementById('styleTune');
+const tuneGrid = document.getElementById('styleTuneGrid');
+const tuneTitle = document.getElementById('styleTuneTitle');
+const tuneReset = document.getElementById('styleReset');
+const styleOptionsInput = document.getElementById('style_options');
+const fontSelect = document.getElementById('font_name');
+
+let styleSpecs = [];
+let activeStyle = null;
+let styleValues = {};
+
+function previewMarkup(layout) {
+  switch (layout) {
+    case 'bar':
+      return '<div class="sp-bar"><div class="sp-bar-strip"><span class="sp-text"><span class="sp-hl">Lyrics</span> here</span></div></div>';
+    case 'two':
+      return '<div class="sp-two"><div class="sp-cur">Current line</div><div class="sp-next">Next line here</div></div>';
+    case 'teleprompter':
+      return '<div class="sp-teleprompter"><div class="sp-fl-line sp-fl-past">Earlier line</div><div class="sp-fl-line sp-fl-past">Previous line</div><div class="sp-fl-line sp-fl-cur">Current line</div><div class="sp-fl-line sp-fl-next">Next line</div></div>';
+    case 'stack':
+      return '<div class="sp-stack"><div class="sp-row">earlier line</div><div class="sp-row">previous line</div><div class="sp-row cur">current line</div></div>';
+    case 'word':
+      return '<span class="sp-text">WORD</span>';
+    case 'vhs':
+    case 'kinetic':
+      return '<span class="sp-text">LYRICS</span>';
+    case 'quote':
+      return '<span class="sp-text">a quiet line</span>';
+    default:
+      return '<span class="sp-text">Lyrics here</span>';
+  }
+}
+
+function optionDefaults(style) {
+  return window.LF_STYLE_TUNE.defaults(style);
+}
+
+function syncStyleOptions() {
+  if (styleOptionsInput) styleOptionsInput.value = JSON.stringify(styleValues);
+  scheduleStylePreview(450);
+}
+
+function activePreview() {
+  if (!activeStyle) return null;
+  return styleGrid.querySelector('.style-card[data-style="' + activeStyle.id + '"] .style-preview');
+}
+
+function applyPreviewVars() {
+  const preview = activePreview();
+  if (!preview) return;
+  const value = (key, fallback) => Number(styleValues[key] ?? fallback);
+  preview.style.setProperty('--pv-tracking', value('tracking', 0.5) + 'px');
+  preview.style.setProperty('--pv-scale', String(1 + (value('pop_scale', 100) - 100) / 400));
+  preview.style.setProperty('--pv-glow', value('glow', 18) + 'px');
+  preview.style.setProperty('--pv-bar', String(value('bar_opacity', 82) / 100));
+  preview.classList.toggle('pv-upper', !!styleValues.uppercase);
+}
+
+function replayPreview() {
+  const preview = activePreview();
+  if (!preview) return;
+  preview.querySelectorAll('.sp-text').forEach(node => {
+    node.style.animation = 'none';
+    void node.offsetWidth;
+    node.style.animation = '';
   });
+}
+
+// ── Named presets ───────────────────────────────────────────────────────
+const presetsWrap = document.getElementById('stylePresets');
+const presetsList = document.getElementById('stylePresetsList');
+const presetStatus = document.getElementById('presetStatus');
+const presetSave = document.getElementById('styleSavePreset');
+let stylePresets = [];
+
+function setPresetStatus(text) {
+  if (!presetStatus) return;
+  presetStatus.textContent = text;
+  clearTimeout(setPresetStatus._timer);
+  setPresetStatus._timer = setTimeout(() => { presetStatus.textContent = ''; }, 4000);
+}
+
+async function loadPresets() {
+  try {
+    const res = await fetch('/api/style_presets');
+    const data = await res.json();
+    stylePresets = Array.isArray(data.presets) ? data.presets : [];
+  } catch (err) {
+    console.warn('Presets unavailable:', err);
+    stylePresets = [];
+  }
+  renderPresets();
+}
+
+function renderPresets() {
+  if (!presetsWrap || !presetsList) return;
+  presetsWrap.hidden = !stylePresets.length;
+  presetsList.innerHTML = stylePresets.map(preset => `
+    <span class="preset-chip">
+      <button type="button" class="preset-apply" data-preset-apply="${escapeHtml(preset.id)}" title="Apply ${escapeHtml(preset.name)}">${escapeHtml(preset.name)}</button>
+      <button type="button" class="preset-mini" data-preset-rename="${escapeHtml(preset.id)}" title="Rename">✎</button>
+      <button type="button" class="preset-mini" data-preset-delete="${escapeHtml(preset.id)}" title="Delete">✕</button>
+    </span>`).join('');
+}
+
+function applyPreset(preset) {
+  const style = styleSpecs.find(item => item.id === preset.style_id);
+  if (!style) {
+    setPresetStatus('That style is no longer available.');
+    return;
+  }
+  selectStyle(style.id);
+  styleValues = { ...optionDefaults(style), ...(preset.style_options || {}) };
+  if (fontSelect && preset.font_name) fontSelect.value = preset.font_name;
+  [['active_color', preset.active_color], ['upcoming_color', preset.upcoming_color], ['sung_color', preset.sung_color]]
+    .forEach(([id, value]) => {
+      const el = document.getElementById(id);
+      if (el && value) el.value = value;
+    });
+  const active = document.getElementById('active_color');
+  const upcoming = document.getElementById('upcoming_color');
+  if (active) styleGrid.style.setProperty('--pv-active', active.value || '#ff3c64');
+  if (upcoming) styleGrid.style.setProperty('--pv-upcoming', upcoming.value || '#8b8b96');
+  onTuneChange('uppercase', !!styleValues.uppercase);
+  setPresetStatus('Applied ' + preset.name);
+}
+
+async function saveCurrentPreset() {
+  if (!activeStyle) return;
+  const suggested = activeStyle.label + ' custom';
+  const name = (window.prompt('Name this preset', suggested) || '').trim();
+  if (!name) return;
+  const body = {
+    name: name.slice(0, 40),
+    style_id: activeStyle.id,
+    style_options: styleValues,
+    font_name: fontSelect ? fontSelect.value : 'Arial',
+    font_size: Number(document.getElementById('font_size').value || 72),
+    active_color: document.getElementById('active_color').value,
+    upcoming_color: document.getElementById('upcoming_color').value,
+    sung_color: document.getElementById('sung_color').value,
+  };
+  try {
+    const res = await fetch('/api/style_presets', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.id) throw new Error(data.error || 'Could not save the preset.');
+    await loadPresets();
+    setPresetStatus('Saved “' + data.name + '”');
+  } catch (err) {
+    setPresetStatus(err.message);
+  }
+}
+
+async function deletePreset(preset) {
+  if (!window.confirm('Delete preset “' + preset.name + '”?')) return;
+  try {
+    const res = await fetch('/api/style_presets/' + encodeURIComponent(preset.id), { method: 'DELETE' });
+    if (!res.ok) throw new Error('Could not delete the preset.');
+    await loadPresets();
+    setPresetStatus('Deleted');
+  } catch (err) {
+    setPresetStatus(err.message);
+  }
+}
+
+async function renamePreset(preset) {
+  const name = (window.prompt('Rename preset', preset.name) || '').trim();
+  if (!name || name === preset.name) return;
+  try {
+    const res = await fetch('/api/style_presets/' + encodeURIComponent(preset.id), {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: name.slice(0, 40) }),
+    });
+    if (!res.ok) throw new Error('Could not rename the preset.');
+    await loadPresets();
+    setPresetStatus('Renamed');
+  } catch (err) {
+    setPresetStatus(err.message);
+  }
+}
+
+function exportPresets() {
+  if (!stylePresets.length) {
+    setPresetStatus('Nothing to export yet.');
+    return;
+  }
+  const blob = new Blob([JSON.stringify({ version: 1, presets: stylePresets }, null, 2)],
+    { type: 'application/json' });
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(blob);
+  link.download = 'lyric-presets.json';
+  link.click();
+  URL.revokeObjectURL(link.href);
+}
+
+async function importPresets(file) {
+  if (!file) return;
+  let data;
+  try {
+    data = JSON.parse(await file.text());
+  } catch (err) {
+    setPresetStatus('That file is not valid JSON.');
+    return;
+  }
+  const list = Array.isArray(data) ? data : (Array.isArray(data.presets) ? data.presets : []);
+  if (!list.length) {
+    setPresetStatus('No presets in that file.');
+    return;
+  }
+  let saved = 0;
+  let skipped = 0;
+  for (const item of list.slice(0, 50)) {
+    try {
+      const res = await fetch('/api/style_presets', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...item, name: item.name || 'Imported preset' }),
+      });
+      if (res.ok) saved += 1;
+      else skipped += 1;
+    } catch (err) {
+      skipped += 1;
+    }
+  }
+  await loadPresets();
+  setPresetStatus(`Imported ${saved}${skipped ? ` · skipped ${skipped}` : ''}`);
+}
+
+if (presetsList) {
+  presetsList.addEventListener('click', event => {
+    const apply = event.target.closest('[data-preset-apply]');
+    const rename = event.target.closest('[data-preset-rename]');
+    const remove = event.target.closest('[data-preset-delete]');
+    const id = (apply && apply.dataset.presetApply) || (rename && rename.dataset.presetRename)
+      || (remove && remove.dataset.presetDelete);
+    const preset = stylePresets.find(item => item.id === id);
+    if (!preset) return;
+    if (apply) applyPreset(preset);
+    else if (rename) renamePreset(preset);
+    else if (remove) deletePreset(preset);
+  });
+}
+if (presetSave) presetSave.addEventListener('click', saveCurrentPreset);
+document.getElementById('presetExport')?.addEventListener('click', exportPresets);
+document.getElementById('presetImportBtn')?.addEventListener('click', () => {
+  document.getElementById('presetImport')?.click();
 });
+document.getElementById('presetImport')?.addEventListener('change', event => {
+  importPresets(event.target.files && event.target.files[0]);
+  event.target.value = '';
+});
+
+function onTuneChange(key, value) {
+  styleValues[key] = value;
+  syncStyleOptions();
+  applyPreviewVars();
+  replayPreview();
+}
+
+function buildTune(style) {
+  if (!tunePanel) return;
+  tunePanel.hidden = false;
+  tuneTitle.textContent = 'Fine-tune ' + style.label;
+  window.LF_STYLE_TUNE.build(tuneGrid, style, styleValues, onTuneChange);
+}
+
+function selectStyle(id) {
+  const style = styleSpecs.find(item => item.id === id) || styleSpecs[0];
+  if (!style) return;
+  activeStyle = style;
+  styleValues = optionDefaults(style);
+  styleGrid.querySelectorAll('.style-card').forEach(card => {
+    card.classList.toggle('sc-selected', card.dataset.style === style.id);
+  });
+  const radio = styleGrid.querySelector('input[value="' + style.id + '"]');
+  if (radio) radio.checked = true;
+  // Each style carries its own default face; picking a font afterwards still
+  // wins for that style, but the next style choice starts from its own.
+  if (fontSelect && style.font) {
+    const option = Array.from(fontSelect.options).find(o => o.value === style.font);
+    if (option) fontSelect.value = style.font;
+  }
+  buildTune(style);
+  syncStyleOptions();
+  applyPreviewVars();
+  replayPreview();
+  scheduleStylePreview(0);
+}
+
+async function loadStyles() {
+  try {
+    const res = await fetch('/api/style_specs');
+    const data = await res.json();
+    styleSpecs = Array.isArray(data.styles) ? data.styles : [];
+  } catch (err) {
+    console.warn('Style catalogue unavailable:', err);
+    styleSpecs = [];
+  }
+  if (!styleSpecs.length) {
+    styleGrid.innerHTML = '<div class="style-desc">Style catalogue unavailable — the Classic preset will be used.</div>';
+    return;
+  }
+  styleGrid.innerHTML = styleSpecs.map(style => `
+    <label class="style-card${style.id === 'classic' ? ' sc-selected' : ''}" data-style="${escapeHtml(style.id)}">
+      <input type="radio" name="lyric_style" value="${escapeHtml(style.id)}"${style.id === 'classic' ? ' checked' : ''}>
+      <div class="style-preview sp-${escapeHtml(style.layout)}">${previewMarkup(style.layout)}</div>
+      <div class="style-info">
+        <div class="style-name">${escapeHtml(style.label)}</div>
+        <div class="style-desc">${escapeHtml(style.desc)}</div>
+      </div>
+    </label>`).join('');
+  styleGrid.querySelectorAll('.style-card').forEach(card => {
+    card.addEventListener('click', () => selectStyle(card.dataset.style));
+  });
+  selectStyle('classic');
+  loadPresets();
+  if (restyleStyle) {
+    restyleStyle.innerHTML = styleSpecs
+      .map(style => `<option value="${escapeHtml(style.id)}">${escapeHtml(style.label)}</option>`)
+      .join('');
+  }
+}
+
+if (tuneReset) {
+  tuneReset.addEventListener('click', () => {
+    if (!activeStyle) return;
+    styleValues = optionDefaults(activeStyle);
+    buildTune(activeStyle);
+    syncStyleOptions();
+    applyPreviewVars();
+    replayPreview();
+    scheduleStylePreview(0);
+  });
+}
+
+// ── Live sample render (server-rendered, cached by content hash) ─────────
+const previewLive = document.getElementById('stylePreviewLive');
+const previewVideo = document.getElementById('stylePreviewVideo');
+const previewNote = document.getElementById('stylePreviewNote');
+let previewTimer = null;
+let previewToken = 0;
+let lastPreviewUrl = '';
+let previewMediaHash = '';
+
+function scheduleStylePreview(delay = 450) {
+  if (!previewLive) return;
+  clearTimeout(previewTimer);
+  previewTimer = setTimeout(fetchStylePreview, delay);
+}
+
+async function fetchStylePreview() {
+  if (!activeStyle) return;
+  const token = ++previewToken;
+  const colour = id => document.getElementById(id)?.value || '';
+  const body = {
+    lyric_style: activeStyle.id,
+    font_name: fontSelect ? fontSelect.value : 'Arial',
+    font_size: Number(document.getElementById('font_size')?.value || 72),
+    active_color: colour('active_color'),
+    upcoming_color: colour('upcoming_color'),
+    sung_color: colour('sung_color'),
+    word_highlight: !!document.getElementById('word_highlight')?.checked,
+    style_options: styleValues,
+    media_hash: previewMediaHash || undefined,
+  };
+
+  previewLive.hidden = false;
+  previewLive.classList.add('loading');
+  previewNote.textContent = 'Rendering sample…';
+  previewNote.classList.add('busy');
+
+  try {
+    const res = await fetch('/api/style_preview', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (token !== previewToken) return;
+    if (res.status === 429) {
+      previewNote.textContent = 'Previews are catching up…';
+      return;
+    }
+    if (!res.ok || !data.url) throw new Error(data.error || 'Preview unavailable');
+    // Only reload when the clip actually changed; re-assigning the same src can
+    // stall playback instead of restarting it.
+    if (data.url !== lastPreviewUrl) {
+      lastPreviewUrl = data.url;
+      previewVideo.src = data.url;
+      previewVideo.load();
+    }
+    const started = previewVideo.play();
+    if (started && started.catch) started.catch(() => {});
+    previewNote.textContent = data.cached ? 'Sample render · cached' : 'Sample render';
+  } catch (err) {
+    if (token !== previewToken) return;
+    // Keep the last successful clip on screen rather than a black box.
+    previewNote.textContent = lastPreviewUrl
+      ? 'Preview unavailable — showing the last sample'
+      : (err.message || 'Preview unavailable');
+  } finally {
+    if (token === previewToken) {
+      previewLive.classList.remove('loading');
+      previewNote.classList.remove('busy');
+    }
+  }
+}
+
+// Arrow keys move through the style radio group like a native radio row.
+if (styleGrid) {
+  styleGrid.addEventListener('keydown', event => {
+    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return;
+    const cards = Array.from(styleGrid.querySelectorAll('.style-card'));
+    const index = cards.findIndex(card => activeStyle && card.dataset.style === activeStyle.id);
+    if (index < 0) return;
+    event.preventDefault();
+    const step = (event.key === 'ArrowRight' || event.key === 'ArrowDown') ? 1 : -1;
+    const next = cards[(index + step + cards.length) % cards.length];
+    selectStyle(next.dataset.style);
+    const radio = next.querySelector('input[type="radio"]');
+    if (radio) radio.focus();
+  });
+}
+
+['font_size', 'active_color', 'upcoming_color', 'sung_color', 'word_highlight']
+  .forEach(id => document.getElementById(id)?.addEventListener('change', () => scheduleStylePreview(0)));
+if (fontSelect) fontSelect.addEventListener('change', () => scheduleStylePreview(0));
+
+// Optional background image for the samples.
+const previewMediaToggle = document.getElementById('previewUseMedia');
+const previewMediaInput = document.getElementById('previewMediaFile');
+const previewMediaName = document.getElementById('previewMediaName');
+const previewMediaClear = document.getElementById('previewMediaClear');
+
+async function uploadPreviewMedia(file) {
+  if (!file) return;
+  const form = new FormData();
+  form.append('file', file);
+  previewMediaName.textContent = 'Uploading…';
+  try {
+    const res = await fetch('/api/style_preview/media', { method: 'POST', body: form });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.hash) throw new Error(data.error || 'Could not use that image.');
+    previewMediaHash = data.hash;
+    previewMediaName.textContent = file.name;
+    previewMediaClear.hidden = false;
+    if (previewMediaToggle) previewMediaToggle.checked = true;
+    scheduleStylePreview(0);
+  } catch (err) {
+    previewMediaHash = '';
+    previewMediaName.textContent = err.message || 'Could not use that image.';
+    if (previewMediaToggle) previewMediaToggle.checked = false;
+    scheduleStylePreview(0);
+  }
+}
+
+previewMediaToggle?.addEventListener('change', () => {
+  if (previewMediaToggle.checked && !previewMediaHash) {
+    previewMediaInput?.click();
+    return;
+  }
+  if (!previewMediaToggle.checked) {
+    previewMediaHash = '';
+    previewMediaName.textContent = 'Gradient backdrop';
+    previewMediaClear.hidden = true;
+  }
+  scheduleStylePreview(0);
+});
+previewMediaInput?.addEventListener('change', event => {
+  uploadPreviewMedia(event.target.files && event.target.files[0]);
+  event.target.value = '';
+});
+previewMediaClear?.addEventListener('click', () => {
+  previewMediaHash = '';
+  previewMediaName.textContent = 'Gradient backdrop';
+  previewMediaClear.hidden = true;
+  if (previewMediaToggle) previewMediaToggle.checked = false;
+  scheduleStylePreview(0);
+});
+['active_color', 'upcoming_color', 'sung_color']
+  .forEach(id => document.getElementById(id)?.addEventListener('input', () => scheduleStylePreview(700)));
+
+(function bindPreviewColours() {
+  [
+    ['active_color', '--pv-active', '#ff3c64'],
+    ['upcoming_color', '--pv-upcoming', '#8b8b96'],
+  ].forEach(([id, variable, fallback]) => {
+    const input = document.getElementById(id);
+    if (!input || !styleGrid) return;
+    styleGrid.style.setProperty(variable, input.value || fallback);
+    input.addEventListener('input', () => {
+      styleGrid.style.setProperty(variable, input.value || fallback);
+    });
+  });
+})();
+
+loadStyles();
 
 function showError(msg, resumable = false) {
   progressPanel.classList.remove('visible');

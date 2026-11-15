@@ -39,6 +39,8 @@
           active_color:   LE.activeColor   || '#FFFFFF',
           upcoming_color: LE.upcomingColor || '#FF0000',
           sung_color:     LE.sungColor     || '#FFFFFF',
+          lyric_style:    LE.lyricStyle    || 'classic',
+          style_options:  LE.styleOptions  || {},
         }),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -151,6 +153,8 @@
       LE.activeColor      = data.active_color   || '#FFFFFF';
       LE.upcomingColor    = data.upcoming_color || '#FF0000';
       LE.sungColor        = data.sung_color     || '#FFFFFF';
+      LE.lyricStyle       = data.lyric_style    || 'classic';
+      LE.styleOptions     = data.style_options  || {};
       LE.originalSegments = JSON.parse(JSON.stringify(LE.segments));
 
       // Sync color pickers to loaded values

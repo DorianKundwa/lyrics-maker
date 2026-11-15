@@ -119,6 +119,42 @@
   .le-inline-input { background: var(--bg); border: 1px solid var(--accent2); color: var(--text); padding: 4px; width: 100%; font-family: inherit; }
 
   /* Rerender panel */
+  .le-style-bar {
+    padding: 10px 22px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 14px;
+    align-items: center;
+  }
+  .le-style-label {
+    color: var(--muted); font-weight: 600; font-size: .72rem;
+    letter-spacing: 1.2px; text-transform: uppercase; flex-shrink: 0;
+  }
+  .le-style-select {
+    background: var(--card); color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 6px 10px; font: inherit; font-size: .8rem;
+  }
+  .le-style-hint { font-size: .72rem; color: var(--muted); font-style: italic; }
+  .le-tune {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+    gap: 6px 16px;
+    width: 100%;
+  }
+  .le-tune .tune-row { display: flex; flex-direction: column; gap: 4px; font-size: .74rem; color: var(--muted); }
+  .le-tune .tune-row label { display: flex; justify-content: space-between; gap: 8px; }
+  .le-tune .tune-row.tune-toggle { flex-direction: row; align-items: center; gap: 8px; }
+  .le-tune .tune-group {
+    grid-column: 1 / -1; font-size: .66rem; letter-spacing: .1em;
+    text-transform: uppercase; color: var(--muted); opacity: .75; margin-top: 4px;
+  }
+  .le-tune input[type="range"] { width: 100%; accent-color: var(--accent2); }
+  .le-tune select {
+    background: var(--card); color: var(--text); border: 1px solid var(--border);
+    border-radius: 6px; padding: 3px 6px; font-size: .74rem;
+  }
   .le-rerender-panel { padding: 15px; border-top: 1px solid var(--border); background: var(--surface); display: none; }
   .le-progress-track { height: 6px; background: var(--border); border-radius: 9px; margin-bottom: 8px; }
   .le-progress-fill { height: 100%; background: linear-gradient(90deg, var(--accent), var(--accent2)); width: 0%; transition: .3s; }
@@ -179,6 +215,14 @@
       <span style="font-size:.72rem; color:var(--muted); margin-left:auto; font-style:italic;">Changes auto-save · applied on Re-render</span>
     </div>
 
+    <!-- Style options bar -->
+    <div id="leStyleBar" class="le-style-bar">
+      <span class="le-style-label">Style:</span>
+      <select id="leStyleSelect" class="le-style-select" aria-label="Lyric style"></select>
+      <span class="le-style-hint">Tweaks apply on Re-render</span>
+      <div id="leTune" class="le-tune"></div>
+    </div>
+
     <div class="le-timeline-hint">Drag segment to move · Drag edges to resize · Drag ↕ handle for Y-offset · Scroll to zoom</div>
 
     <div class="le-table-wrap" id="leTable"></div>
@@ -191,10 +235,12 @@
     </div>
   </div>
 
+<script src="/static/style_tune.js"></script>
 <script src="/static/lyric_editor.js"></script>
 <script src="/static/lyric_editor_table.js"></script>
 <script src="/static/lyric_editor_timeline.js"></script>
 <script src="/static/lyric_editor_actions.js"></script>
+<script src="/static/lyric_editor_style.js"></script>
 <script>
   document.addEventListener('DOMContentLoaded', () => {
     const params = new URLSearchParams(window.location.search);
