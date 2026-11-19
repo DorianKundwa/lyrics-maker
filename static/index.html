@@ -25,6 +25,7 @@
   }
 
   *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  html { scroll-behavior: smooth; }
 
   /* ── Focus, selection, scrollbars ── */
   :focus-visible {
@@ -111,6 +112,41 @@
     margin-left: auto;
     margin-right: auto;
     line-height: 1.6;
+  }
+  .header-nav {
+    display: flex;
+    justify-content: center;
+    gap: 10px;
+    margin-top: 22px;
+    flex-wrap: wrap;
+  }
+  .header-nav-link {
+    background: var(--card);
+    border: 1px solid var(--border);
+    color: var(--text);
+    padding: 7px 18px;
+    border-radius: 999px;
+    text-decoration: none;
+    font-size: .84rem;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    transition: all .2s;
+  }
+  .header-nav-link:hover {
+    border-color: var(--accent2);
+    transform: translateY(-1px);
+    box-shadow: 0 4px 14px rgba(124,58,237,.25);
+  }
+  .nav-badge {
+    background: var(--accent2);
+    color: #fff;
+    font-size: .7rem;
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-weight: 700;
+    line-height: 1.4;
   }
 
   /* ── Section labels ── */
@@ -646,11 +682,17 @@
 
   /* ── Previous jobs panel ── */
   .jobs-panel {
-    display: none;
+    display: block;
     margin-top: 56px;
     animation: fadeUp .5s .1s ease both;
+    transition: outline .3s, box-shadow .3s;
   }
   .jobs-panel.visible { display: block; }
+  .jobs-panel.highlight-panel {
+    outline: 2px solid var(--accent2);
+    box-shadow: 0 0 28px rgba(124,58,237,.35);
+    border-radius: var(--radius);
+  }
   .jobs-grid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
@@ -1557,6 +1599,13 @@
     <div class="logo-badge">🎵 LyricForge</div>
     <h1>Turn Any Song Into<br>a Lyrics Video</h1>
     <p class="subtitle">Upload your audio, lyrics, and artwork — we'll render a synced lyrics video and YouTube thumbnail, plus a clean instrumental video if you want one.</p>
+    <nav class="header-nav" aria-label="Page navigation">
+      <a href="#mainForm" class="header-nav-link">⚡ Create Video</a>
+      <a href="#livePanel" class="header-nav-link">⚡ Live Slots</a>
+      <a href="#jobsPanel" class="header-nav-link" id="navJobsLink" onclick="scrollToJobs(event)">
+        📂 Previous Jobs <span id="navJobsBadge" class="nav-badge" style="display:none;">0</span>
+      </a>
+    </nav>
   </header>
 
   <!-- Form -->
@@ -1879,6 +1928,7 @@
         while one is rendering: anything past the last slot waits in the queue below.
       </p>
       <button type="button" class="btn-inline" id="btnQueueAnother">＋ Queue another song</button>
+      <button type="button" class="btn-inline" id="btnViewJobs" onclick="scrollToJobs(event)">📂 View Previous Jobs</button>
     </div>
     <div class="live-status-row">
       <div class="live-pills" id="livePills"></div>
@@ -2101,6 +2151,12 @@ function renderJobs(jobs) {
   if (restyleBarEl) {
     restyleBarEl.hidden = !entries.some(([, job]) => job.status === 'complete'
       && Array.isArray(job.available_files) && job.available_files.includes('lyrics_video'));
+  }
+
+  const navJobsBadge = document.getElementById('navJobsBadge');
+  if (navJobsBadge) {
+    navJobsBadge.textContent = entries.length;
+    navJobsBadge.style.display = entries.length ? 'inline-flex' : 'none';
   }
 
   if (!entries.length) {
@@ -2640,6 +2696,17 @@ function showJobs() {
 
 function hideJobs() {
   jobsPanel.classList.remove('visible');
+}
+
+function scrollToJobs(event) {
+  if (event && event.preventDefault) event.preventDefault();
+  showJobs();
+  const el = document.getElementById('jobsPanel');
+  if (el) {
+    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    el.classList.add('highlight-panel');
+    setTimeout(() => el.classList.remove('highlight-panel'), 1200);
+  }
 }
 
 btnRefreshJobs.addEventListener('click', async () => {
