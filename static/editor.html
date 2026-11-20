@@ -37,6 +37,13 @@
   ::-webkit-scrollbar-thumb { background: #232a3a; border: 2px solid var(--bg); border-radius: 99px; }
   ::-webkit-scrollbar-thumb:hover { background: #303a50; }
 
+  @font-face {
+    font-family: 'NEDO';
+    src: url('/static/nedo.ttf') format('truetype');
+    font-weight: normal;
+    font-style: normal;
+  }
+
   /* Left column: Video preview */
   .col-left {
     flex: 1;
@@ -340,9 +347,9 @@
         el.textContent = seg.text;
         
         // Font size approx scaling
-        const fs = (LE.fontSize || 72) * scale;
+        const fs = (LE.fontSize || 90) * scale;
         el.style.fontSize = fs + 'px';
-        el.style.fontFamily = LE.fontName || 'Arial';
+        el.style.fontFamily = LE.fontName || 'NEDO';
         
         // Position
         const xOffDOM = (seg.x_offset || 0) * scale;

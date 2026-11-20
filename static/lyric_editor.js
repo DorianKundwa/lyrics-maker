@@ -13,8 +13,8 @@
     segments:         [],     // [{index, start, end, text, y_offset, words}]
     originalSegments: null,
     totalDuration:    0,
-    fontName:         'Arial',
-    fontSize:         72,
+    fontName:         'NEDO',
+    fontSize:         90,
     selectedIndex:    -1,
 
     // ── Internal ─────────────────────────────────────────────────────────────

@@ -43,6 +43,13 @@
   }
   ::-webkit-scrollbar-thumb:hover { background: #303a50; }
 
+  @font-face {
+    font-family: 'NEDO';
+    src: url('/static/nedo.ttf') format('truetype');
+    font-weight: normal;
+    font-style: normal;
+  }
+
   body {
     font-family: 'DM Sans', sans-serif;
     background: var(--bg);
@@ -1779,6 +1786,7 @@
       <div class="field-group">
         <label for="font_name">Font</label>
         <select id="font_name" name="font_name" style="background:var(--card); border:1px solid var(--border); border-radius:10px; color:var(--text); padding:12px 16px; outline:none; font-family:'DM Sans', sans-serif;">
+          <option value="NEDO" selected>NEDO</option>
           <option value="Arial">Arial</option>
           <option value="Edo">Edo</option>
           <option value="Impact">Impact</option>
@@ -1792,7 +1800,7 @@
       </div>
       <div class="field-group">
         <label for="font_size">Font Size</label>
-        <input type="number" id="font_size" name="font_size" value="72" min="10" max="150" style="background:var(--card); border:1px solid var(--border); border-radius:10px; color:var(--text); padding:12px 16px; outline:none; font-family:'DM Sans', sans-serif;">
+        <input type="number" id="font_size" name="font_size" value="90" min="10" max="150" style="background:var(--card); border:1px solid var(--border); border-radius:10px; color:var(--text); padding:12px 16px; outline:none; font-family:'DM Sans', sans-serif;">
       </div>
       <div class="field-group">
         <label for="bg_color">Background Color (if no image)</label>
@@ -3364,8 +3372,8 @@ async function saveCurrentPreset() {
     name: name.slice(0, 40),
     style_id: activeStyle.id,
     style_options: styleValues,
-    font_name: fontSelect ? fontSelect.value : 'Arial',
-    font_size: Number(document.getElementById('font_size').value || 72),
+    font_name: fontSelect ? fontSelect.value : 'NEDO',
+    font_size: Number(document.getElementById('font_size').value || 90),
     active_color: document.getElementById('active_color').value,
     upcoming_color: document.getElementById('upcoming_color').value,
     sung_color: document.getElementById('sung_color').value,
@@ -3589,8 +3597,8 @@ async function fetchStylePreview() {
   const colour = id => document.getElementById(id)?.value || '';
   const body = {
     lyric_style: activeStyle.id,
-    font_name: fontSelect ? fontSelect.value : 'Arial',
-    font_size: Number(document.getElementById('font_size')?.value || 72),
+    font_name: fontSelect ? fontSelect.value : 'NEDO',
+    font_size: Number(document.getElementById('font_size')?.value || 90),
     active_color: colour('active_color'),
     upcoming_color: colour('upcoming_color'),
     sung_color: colour('sung_color'),

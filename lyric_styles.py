@@ -45,6 +45,7 @@ _BUNDLED_FONTS = {
     "anton": _ROOT / "Anton-Regular.ttf",
     "lato": _ROOT / "Lato-Bold.ttf",
     "edo": _ROOT / "edo.ttf",
+    "nedo": _ROOT / "nedo.ttf",
 }
 
 _SYSTEM_FONTS = {
@@ -89,8 +90,8 @@ _SYSTEM_FONTS = {
 @lru_cache(maxsize=64)
 def _lyric_font_path(font_name: str, bold: bool = False, italic: bool = False) -> str:
     """Font file used to measure (and draw) lyrics for this family."""
-    name = (font_name or "Arial").strip().lower()
-    if italic and name not in ("", "arial") and f"{name} italic" in _SYSTEM_FONTS:
+    name = (font_name or "NEDO").strip().lower()
+    if italic and name not in ("", "nedo", "arial") and f"{name} italic" in _SYSTEM_FONTS:
         name = f"{name} italic"
 
     bundled = _BUNDLED_FONTS.get(name)
@@ -100,6 +101,10 @@ def _lyric_font_path(font_name: str, bold: bool = False, italic: bool = False) -
     for candidate in _SYSTEM_FONTS.get(name, ()):
         if Path(candidate).exists():
             return candidate
+
+    nedo_path = _BUNDLED_FONTS.get("nedo")
+    if nedo_path is not None and Path(nedo_path).exists():
+        return str(nedo_path)
 
     fallback = FONT_BOLD if bold else FONT_REGULAR
     return fallback if Path(fallback).exists() else ""
@@ -770,8 +775,8 @@ def generate_ass(
     title: str = "",
     artist: str = "",
     total_duration: float = 0,
-    font_name: str = "Arial",
-    font_size: int = 72,
+    font_name: str = "NEDO",
+    font_size: int = 90,
     word_highlight: bool = True,
     active_color: str = "#FFFFFF",
     upcoming_color: str = "#FF0000",
@@ -783,7 +788,7 @@ def generate_ass(
     style = STYLE_SPECS.get(lyric_style) or STYLE_SPECS["classic"]
     opts = sanitize_style_options(style.id, style_options)
     style = _compose_style(style, opts)
-    font_family = (font_name or "").strip() or style.preferred_font or "Arial"
+    font_family = (font_name or "").strip() or style.preferred_font or "NEDO"
 
     size = max(10, int(round(font_size * style.scale)))
     primary = _hex_to_ass(active_color)

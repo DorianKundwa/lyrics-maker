@@ -163,3 +163,14 @@ def test_stacked_style_previews_the_next_line():
     ass = ls.generate_ass(SEGMENTS, lyric_style="stacked", total_duration=7.0)
     first = [line for line in _lyric_events(ass) if "four five" in line]
     assert first, "the next line should be previewed while the current one plays"
+
+
+def test_default_font_is_nedo_and_size_is_90():
+    ass = ls.generate_ass(SEGMENTS, lyric_style="classic", total_duration=7.0)
+    assert "Style: Default,NEDO,90" in ass
+
+
+def test_nedo_font_resolves_to_bundled_file():
+    path = ls._lyric_font_path("NEDO")
+    assert path.lower().endswith("nedo.ttf")
+    assert Path(path).exists()

@@ -297,7 +297,7 @@ def generate_thumbnail(
     title: str = "",
     artist: str = "",
     size: tuple[int, int] = (1280, 720),
-    font_name: str = "Arial",
+    font_name: str = "NEDO",
 ) -> None:
     """Create a YouTube thumbnail at 1280×720."""
     # Decode to a bounded size: a 40-megapixel upload only needs a 1280x720
@@ -448,7 +448,7 @@ def generate_instrumental_video(
     outro_path: str | Path | None = None,
     title: str = "",
     artist: str = "",
-    font_name: str = "Arial",
+    font_name: str = "NEDO",
 ) -> None:
     """Background image + audio (no lyrics overlay)."""
     work_dir = Path(output_path).parent
@@ -517,8 +517,8 @@ def generate_lyrics_video(
     outro_path: str | Path | None = None,
     title: str = "",
     artist: str = "",
-    font_name: str = "Arial",
-    font_size: int = 72,
+    font_name: str = "NEDO",
+    font_size: int = 90,
     word_highlight: bool = True,
     language: str = "en",
     active_color: str = "#FFFFFF",
@@ -681,8 +681,8 @@ def render_style_preview(
     bg_path: str | Path,
     out_path: str | Path,
     lyric_style: str = "classic",
-    font_name: str = "Arial",
-    font_size: int = 72,
+    font_name: str = "NEDO",
+    font_size: int = 90,
     active_color: str = "#FFFFFF",
     upcoming_color: str = "#FF0000",
     sung_color: str = "#FFFFFF",
@@ -814,8 +814,8 @@ def rerender_lyrics_video(
     audio_path,
     segments: list,
     output_path,
-    font_name: str = "Arial",
-    font_size: int = 72,
+    font_name: str = "NEDO",
+    font_size: int = 90,
     active_color: str = "#FFFFFF",
     upcoming_color: str = "#FF0000",
     sung_color: str = "#FFFFFF",

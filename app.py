@@ -411,9 +411,9 @@ def _preset_values(body: dict) -> dict:
     if not name:
         raise ValueError("Give the preset a name.")
     try:
-        size = int(body.get("font_size") or 72)
+        size = int(body.get("font_size") or 90)
     except (TypeError, ValueError):
-        size = 72
+        size = 90
     return {
         "name": name,
         "style_id": style_id,
@@ -505,9 +505,9 @@ def _preview_payload(body: dict):
     options = proc.parse_style_options(style_id, body.get("style_options"))
 
     try:
-        size = int(body.get("font_size") or 72)
+        size = int(body.get("font_size") or 90)
     except (TypeError, ValueError):
-        size = 72
+        size = 90
     size = max(10, min(150, size))
 
     payload = {
@@ -694,7 +694,7 @@ async def _prewarm_previews() -> None:
             body = {
                 "lyric_style": style_id,
                 "font_name": style.preferred_font or style.font,
-                "font_size": 72,
+                "font_size": 90,
                 "active_color": "#FFFFFF",
                 "upcoming_color": "#FF0000",
                 "sung_color": "#FFFFFF",
@@ -1058,7 +1058,7 @@ def _preview_media_dir() -> Path:
 def _safe_preview_font(name) -> str:
     """Font names land in the ASS header, so strip anything structural."""
     cleaned = re.sub(r"[{},\r\n]", "", str(name or ""))[:40].strip()
-    return cleaned or "Arial"
+    return cleaned or "NEDO"
 
 
 def _safe_preview_colour(value, fallback: str) -> str:
@@ -1380,8 +1380,8 @@ async def start_process(
     outro_text:  str = Form("Thanks for watching!"),
     title:       str = Form(""),
     artist:      str = Form(""),
-    font_name:   str = Form("Arial"),
-    font_size:   int = Form(72),
+    font_name:   str = Form("NEDO"),
+    font_size:   int = Form(90),
     bg_color:    str = Form("#000000"),
     stem_engine: str = Form("demucs"),
     stem_quality: str = Form("standard"),
@@ -1437,8 +1437,8 @@ async def start_batch(
     lyrics_files: Optional[list[UploadFile]] = File(None),
     background: Optional[UploadFile] = File(None),
     bg_color: str = Form("#000000"),
-    font_name: str = Form("Arial"),
-    font_size: int = Form(72),
+    font_name: str = Form("NEDO"),
+    font_size: int = Form(90),
     stem_engine: str = Form("demucs"),
     stem_quality: str = Form("standard"),
     render_instrumental: bool = Form(True),
@@ -1588,8 +1588,8 @@ async def _run_job(
     out_dir: Path,
     title: str,
     artist: str,
-    font_name: str = "Arial",
-    font_size: int = 72,
+    font_name: str = "NEDO",
+    font_size: int = 90,
     stem_engine: str = "demucs",
     stem_quality: str = "standard",
     render_instrumental: bool = True,
@@ -2397,9 +2397,9 @@ def _restyle_overrides(body: dict) -> dict:
         overrides["font_name"] = _safe_preview_font(body.get("font_name"))
     if "font_size" in body:
         try:
-            overrides["font_size"] = max(10, min(150, int(body.get("font_size") or 72)))
+            overrides["font_size"] = max(10, min(150, int(body.get("font_size") or 90)))
         except (TypeError, ValueError):
-            overrides["font_size"] = 72
+            overrides["font_size"] = 90
     for key, fallback in (("active_color", "#FFFFFF"),
                           ("upcoming_color", "#FF0000"),
                           ("sung_color", "#FFFFFF")):
@@ -2522,8 +2522,8 @@ async def _run_rerender(rerender_id: str, align_data: dict,
         out_dir        = Path(align_data["out_dir"])
         bg_path        = align_data["bg_path"]
         audio_path     = align_data["audio_path"]
-        font_name      = align_data.get("font_name",      "Arial")
-        font_size      = align_data.get("font_size",      72)
+        font_name      = align_data.get("font_name",      "NEDO")
+        font_size      = align_data.get("font_size",      90)
         active_color   = align_data.get("active_color",   "#FFFFFF")
         upcoming_color = align_data.get("upcoming_color", "#FF0000")
         sung_color     = align_data.get("sung_color",     "#FFFFFF")

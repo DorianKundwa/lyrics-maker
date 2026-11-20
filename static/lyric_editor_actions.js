@@ -148,8 +148,8 @@
 
       LE.segments         = data.segments || [];
       LE.totalDuration    = data.total_duration || 0;
-      LE.fontName         = data.font_name  || 'Arial';
-      LE.fontSize         = data.font_size  || 72;
+      LE.fontName         = data.font_name  || 'NEDO';
+      LE.fontSize         = data.font_size  || 90;
       LE.activeColor      = data.active_color   || '#FFFFFF';
       LE.upcomingColor    = data.upcoming_color || '#FF0000';
       LE.sungColor        = data.sung_color     || '#FFFFFF';
