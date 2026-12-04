@@ -271,27 +271,34 @@
     vid.addEventListener('seeked', () => aud.currentTime = vid.currentTime);
     vid.addEventListener('ratechange', () => aud.playbackRate = vid.playbackRate);
 
-    // Seek video when selecting a row
-    LE.onSelect(i => {
-      const seg = LE.segments[i];
-      if (seg && !vid.paused) vid.currentTime = seg.start;
-      else if (seg) { vid.currentTime = seg.start; vid.play().catch(e=>{}); }
-      renderOverlay();
-    });
-
     // Update overlay continuously during playback
     vid.addEventListener('timeupdate', renderOverlay);
-    LE.onChange(renderOverlay);
+
+    // Init editor, then register video/overlay listeners (initEditor clears old listeners)
+    LE_Actions.initEditor(jobId).then(() => {
+      LE.onSelect(i => {
+        const seg = LE.segments[i];
+        if (seg) {
+          vid.currentTime = seg.start;
+          if (vid.paused) vid.play().catch(() => {});
+        }
+        renderOverlay();
+      });
+      LE.onChange(renderOverlay);
+      renderOverlay();
+    });
 
     // Overlay dragging logic
     let isDragging = false;
     let dragStartX = 0, dragStartY = 0;
     let origXOff = 0, origYOff = 0;
     let activeSegObj = null;
+    let activeOverlayEl = null;
 
     overlay.addEventListener('mousedown', (e) => {
       if (!e.target.classList.contains('overlay-text')) return;
       isDragging = true;
+      activeOverlayEl = e.target;
       activeSegObj = e.target.segRef;
       dragStartX = e.clientX;
       dragStartY = e.clientY;
@@ -310,25 +317,29 @@
       const dx = e.clientX - dragStartX;
       const dy = e.clientY - dragStartY;
       
-      // We assume video height ~1080px for ASS generator scale, but DOM might be 500px height.
-      // Easiest is mapping px to px, but we should scale relative to DOM video container height.
-      // Wait, ASS margins are just pixel values on a 1920x1080 canvas.
       const videoRect = vid.getBoundingClientRect();
-      // Calculate scale factor: 1080 / current DOM height
+      if (!videoRect.height) return;
       const scale = 1080 / videoRect.height;
       
       activeSegObj.x_offset = Math.round(origXOff + (dx * scale));
       activeSegObj.y_offset = Math.round(origYOff - (dy * scale)); // ASS y_offset is positive=UP
-      
-      LE.notify();
+
+      if (activeOverlayEl) {
+        const domScale = videoRect.height / 1080;
+        const xOffDOM = activeSegObj.x_offset * domScale;
+        const yOffDOM = activeSegObj.y_offset * domScale;
+        activeOverlayEl.style.transform = `translate(calc(-50% + ${xOffDOM}px), calc(-50% - ${yOffDOM}px))`;
+      }
     });
 
     window.addEventListener('mouseup', () => {
       if (isDragging) {
         isDragging = false;
+        if (activeOverlayEl) activeOverlayEl.classList.remove('dragging');
+        activeOverlayEl = null;
         activeSegObj = null;
+        LE.notify();
         if (typeof LE_Actions !== 'undefined') LE_Actions.scheduleAutoSave();
-        renderOverlay();
       }
     });
 
@@ -363,8 +374,7 @@
       });
     }
 
-    // Init editor
-    LE_Actions.initEditor(jobId);
+    // (initEditor called above)
   });
 </script>
 </body>

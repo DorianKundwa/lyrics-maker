@@ -40,6 +40,7 @@
   let isPanning  = false;
   let panStartX  = 0;
   let panScrollX = 0;
+  let _initialized = false;
 
   // ── Public: init ─────────────────────────────────────────────────────────────
 
@@ -52,12 +53,14 @@
     canvas.height = CANVAS_H;
 
     _resize();
-    window.addEventListener('resize', _resize);
-
-    canvas.addEventListener('mousedown', _onDown);
-    window.addEventListener('mousemove', _onMove);
-    window.addEventListener('mouseup',   _onUp);
-    canvas.addEventListener('wheel',     _onWheel, { passive: false });
+    if (!_initialized) {
+      _initialized = true;
+      window.addEventListener('resize', _resize);
+      canvas.addEventListener('mousedown', _onDown);
+      window.addEventListener('mousemove', _onMove);
+      window.addEventListener('mouseup',   _onUp);
+      canvas.addEventListener('wheel',     _onWheel, { passive: false });
+    }
 
     LE.onChange(draw);
     LE.onSelect(() => draw(LE.segments));

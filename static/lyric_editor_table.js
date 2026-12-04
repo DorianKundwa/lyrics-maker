@@ -95,7 +95,9 @@
       if (field === 'start' || field === 'end') {
         const parsed = LE.fromDisplay(val);
         if (parsed === null) { LE.notify(); return; }  // unparseable: keep old value
-        next = field === 'start' ? parsed : Math.max(seg.start + 0.05, parsed);
+        next = field === 'start'
+          ? Math.min(seg.end - 0.05, parsed)
+          : Math.max(seg.start + 0.05, parsed);
       } else if (field === 'y_offset') {
         next = parseInt(val, 10) || 0;
       } else {
