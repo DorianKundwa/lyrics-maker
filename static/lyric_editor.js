@@ -16,6 +16,7 @@
     fontName:         'NEDO',
     fontSize:         90,
     selectedIndex:    -1,
+    filterQuery:      '',
 
     // ── Internal ─────────────────────────────────────────────────────────────
     _undoStack:        [],
@@ -194,6 +195,24 @@
       this._reindex();
       this.notify();
       this.select(i);
+      this._autoSave();
+    },
+
+    shiftAll(deltaSecs) {
+      if (!deltaSecs || !this.segments.length) return;
+      this.pushUndo();
+      this.segments.forEach(s => {
+        const dur = Math.max(0.05, s.end - s.start);
+        s.start = Math.max(0, +(s.start + deltaSecs).toFixed(2));
+        s.end = +(s.start + dur).toFixed(2);
+        if (Array.isArray(s.words)) {
+          s.words.forEach(w => {
+            if (typeof w.start === 'number') w.start = Math.max(0, +(w.start + deltaSecs).toFixed(2));
+            if (typeof w.end === 'number') w.end = Math.max(0, +(w.end + deltaSecs).toFixed(2));
+          });
+        }
+      });
+      this.notify();
       this._autoSave();
     },
   };

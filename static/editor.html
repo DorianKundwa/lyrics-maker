@@ -240,6 +240,15 @@
       </div>
     </div>
 
+    <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; padding:8px 22px; background:var(--surface); border-bottom:1px solid var(--border); flex-wrap:wrap;">
+      <input id="leSearch" type="search" placeholder="Filter lyrics…" style="padding:5px 10px; border-radius:6px; border:1px solid var(--border); background:var(--card); color:var(--text); font-size:.8rem; min-width:200px;">
+      <div style="display:flex; align-items:center; gap:6px; font-size:.78rem; color:var(--muted);">
+        <span>Shift all:</span>
+        <button id="leShiftBack" class="le-btn" title="Shift all segments -0.10s">-0.1s</button>
+        <button id="leShiftFwd" class="le-btn" title="Shift all segments +0.10s">+0.1s</button>
+      </div>
+    </div>
+
     <div class="le-table-wrap" id="leTable"></div>
 
     <div id="leRerenderPanel" class="le-rerender-panel">
@@ -297,6 +306,43 @@
     });
     document.getElementById('leDelSeg')?.addEventListener('click', () => {
       if (LE.selectedIndex >= 0) LE.deleteSegment(LE.selectedIndex);
+    });
+
+    // Search & batch shift controls
+    document.getElementById('leSearch')?.addEventListener('input', e => {
+      LE.filterQuery = e.target.value;
+      LE_Table.render(LE.segments);
+    });
+    document.getElementById('leShiftBack')?.addEventListener('click', () => LE.shiftAll(-0.1));
+    document.getElementById('leShiftFwd')?.addEventListener('click', () => LE.shiftAll(0.1));
+
+    // Playback & nudge keyboard shortcuts
+    document.addEventListener('keydown', e => {
+      const tag = document.activeElement?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.code === 'Space') {
+        e.preventDefault();
+        if (vid.paused) vid.play().catch(() => {});
+        else vid.pause();
+        return;
+      }
+      if ((e.key === 'Delete' || e.key === 'Backspace') && LE.selectedIndex >= 0) {
+        e.preventDefault();
+        LE.deleteSegment(LE.selectedIndex);
+        return;
+      }
+      if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && LE.selectedIndex >= 0) {
+        e.preventDefault();
+        const seg = LE.segments[LE.selectedIndex];
+        if (!seg) return;
+        const step = (e.shiftKey ? 0.25 : 0.05) * (e.key === 'ArrowLeft' ? -1 : 1);
+        const dur = Math.max(0.05, seg.end - seg.start);
+        LE.pushUndo();
+        seg.start = Math.max(0, +(seg.start + step).toFixed(2));
+        seg.end = +(seg.start + dur).toFixed(2);
+        LE.notify();
+        if (typeof LE_Actions !== 'undefined') LE_Actions.scheduleAutoSave();
+      }
     });
 
     // Init editor, then register video/overlay listeners (initEditor clears old listeners)
@@ -386,7 +432,23 @@
       activeSegs.forEach(seg => {
         const el = document.createElement('div');
         el.className = 'overlay-text';
-        el.textContent = seg.text;
+        if (Array.isArray(seg.words) && seg.words.length) {
+          seg.words.forEach((w, idx) => {
+            const span = document.createElement('span');
+            const ws = w.start ?? seg.start;
+            const we = w.end ?? seg.end;
+            span.textContent = (idx > 0 ? ' ' : '') + (w.word || w.text || '');
+            span.style.color = t > we
+              ? (LE.sungColor || '#FFFFFF')
+              : t >= ws
+                ? (LE.activeColor || '#FFFFFF')
+                : (LE.upcomingColor || '#FF0000');
+            el.appendChild(span);
+          });
+        } else {
+          el.textContent = seg.text;
+          el.style.color = LE.activeColor || '#FFFFFF';
+        }
         
         // Font size approx scaling
         const fs = (LE.fontSize || 90) * scale;

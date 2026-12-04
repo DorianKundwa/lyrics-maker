@@ -20,7 +20,9 @@
       return;
     }
 
+    const q = (LE.filterQuery || '').trim().toLowerCase();
     const rows = segments.map((s, i) => {
+      if (q && !String(s.text || '').toLowerCase().includes(q)) return '';
       const sel = i === LE.selectedIndex ? ' le-row--sel' : '';
       return `<tr class="le-row${sel}" data-i="${i}">
         <td class="le-td le-idx">${i + 1}</td>
