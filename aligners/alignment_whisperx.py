@@ -767,24 +767,42 @@ def align(
         # Silero is the same VAD whisperx uses as its alternative and works.
         # Singing vocals have vibrato, reverb, and stem-separation artifacts that
         # Silero's speech-tuned defaults (onset=0.5, offset=0.363) often drop.
+        model_name = os.environ.get("WHISPERX_MODEL", "large-v3-turbo").strip() or "large-v3-turbo"
         vad_opts = {"vad_onset": 0.2, "vad_offset": 0.15}
         asr_opts = {"no_speech_threshold": 0.85, "log_prob_threshold": -1.5}
         try:
             try:
                 model = whisperx.load_model(
-                    "small", device=device, compute_type=compute_type,
+                    model_name, device=device, compute_type=compute_type,
                     vad_method="silero",
                     vad_options=vad_opts,
                     asr_options=asr_opts,
                 )
             except TypeError:  # older whisperx without vad_method/vad_options/asr_options
-                model = whisperx.load_model("small", device=device, compute_type=compute_type)
+                model = whisperx.load_model(model_name, device=device, compute_type=compute_type)
+            except Exception:
+                if model_name != "small":
+                    print(f"[whisperx] Failed to load {model_name}, falling back to small...")
+                    model = whisperx.load_model(
+                        "small", device=device, compute_type=compute_type,
+                        vad_method="silero", vad_options=vad_opts, asr_options=asr_opts,
+                    )
+                else:
+                    raise
         finally:
             # Always restore inspect.stack even if loading fails
             inspect.stack = _orig_stack
         # ---------------------------------------------------------------
 
         audio = whisperx.load_audio(wav_path)
+        # Peak-normalize quiet vocals so VAD and Whisper don't miss soft passages
+        try:
+            import numpy as np
+            peak = float(np.max(np.abs(audio)))
+            if 1e-4 < peak < 0.7:
+                audio = audio * (0.9 / peak)
+        except Exception:
+            pass
 
         try:
             audio_duration = len(audio) / 16000.0
