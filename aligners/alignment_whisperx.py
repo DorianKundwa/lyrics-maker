@@ -765,13 +765,19 @@ def align(
         # The pyannote VAD checkpoint bundled with whisperx was trained against
         # pyannote 0.0.1 and reports "no active speech" on ordinary vocals here.
         # Silero is the same VAD whisperx uses as its alternative and works.
+        # Singing vocals have vibrato, reverb, and stem-separation artifacts that
+        # Silero's speech-tuned defaults (onset=0.5, offset=0.363) often drop.
+        vad_opts = {"vad_onset": 0.2, "vad_offset": 0.15}
+        asr_opts = {"no_speech_threshold": 0.85, "log_prob_threshold": -1.5}
         try:
             try:
                 model = whisperx.load_model(
                     "small", device=device, compute_type=compute_type,
                     vad_method="silero",
+                    vad_options=vad_opts,
+                    asr_options=asr_opts,
                 )
-            except TypeError:  # older whisperx without the vad_method argument
+            except TypeError:  # older whisperx without vad_method/vad_options/asr_options
                 model = whisperx.load_model("small", device=device, compute_type=compute_type)
         finally:
             # Always restore inspect.stack even if loading fails
