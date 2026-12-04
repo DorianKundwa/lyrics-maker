@@ -112,5 +112,89 @@
       this.selectedIndex = i;
       this._selectListeners.forEach(fn => fn(i));
     },
+
+    // ── Segment CRUD ─────────────────────────────────────────────────────────
+
+    _reindex() {
+      this.segments.forEach((s, idx) => { s.index = idx; });
+    },
+
+    addSegment(atTime) {
+      const start = Math.max(0, +(atTime || 0).toFixed(2));
+      const end = +(start + 2.0).toFixed(2);
+      this.pushUndo();
+      const seg = { index: 0, start, end, text: 'New lyric', x_offset: 0, y_offset: 0 };
+      this.segments.push(seg);
+      this.segments.sort((a, b) => a.start - b.start);
+      this._reindex();
+      const idx = this.segments.indexOf(seg);
+      this.selectedIndex = idx;
+      this.notify();
+      this.select(idx);
+      this._autoSave();
+    },
+
+    deleteSegment(i) {
+      if (i < 0 || i >= this.segments.length) return;
+      this.pushUndo();
+      this.segments.splice(i, 1);
+      this._reindex();
+      this.selectedIndex = Math.min(i, this.segments.length - 1);
+      this.notify();
+      this._autoSave();
+    },
+
+    splitSegment(i, atTime) {
+      const seg = this.segments[i];
+      if (!seg) return;
+      const mid = (seg.start + seg.end) / 2;
+      const splitAt = (atTime > seg.start + 0.1 && atTime < seg.end - 0.1) ? atTime : mid;
+      if (splitAt <= seg.start + 0.05 || splitAt >= seg.end - 0.05) return;
+
+      this.pushUndo();
+      const words = String(seg.text || '').trim().split(/\s+/).filter(Boolean);
+      const ratio = (splitAt - seg.start) / Math.max(0.01, seg.end - seg.start);
+      const cut = Math.max(1, Math.min(words.length - 1, Math.round(words.length * ratio)));
+      const textA = words.length > 1 ? words.slice(0, cut).join(' ') : seg.text;
+      const textB = words.length > 1 ? words.slice(cut).join(' ') : seg.text;
+
+      const origEnd = seg.end;
+      seg.end = +splitAt.toFixed(2);
+      seg.text = textA;
+      if (Array.isArray(seg.words)) {
+        seg.words = seg.words.filter(w => (w.start ?? 0) < splitAt);
+      }
+
+      const segB = {
+        index: i + 1,
+        start: +splitAt.toFixed(2),
+        end: origEnd,
+        text: textB,
+        x_offset: seg.x_offset || 0,
+        y_offset: seg.y_offset || 0,
+      };
+      this.segments.splice(i + 1, 0, segB);
+      this._reindex();
+      this.notify();
+      this.select(i + 1);
+      this._autoSave();
+    },
+
+    mergeNextSegment(i) {
+      if (i < 0 || i >= this.segments.length - 1) return;
+      const a = this.segments[i];
+      const b = this.segments[i + 1];
+      this.pushUndo();
+      a.end = Math.max(a.end, b.end);
+      a.text = [a.text, b.text].filter(Boolean).join(' ').trim();
+      if (Array.isArray(a.words) && Array.isArray(b.words)) {
+        a.words = a.words.concat(b.words);
+      }
+      this.segments.splice(i + 1, 1);
+      this._reindex();
+      this.notify();
+      this.select(i);
+      this._autoSave();
+    },
   };
 })();

@@ -230,7 +230,15 @@
       <div id="leTune" class="le-tune"></div>
     </div>
 
-    <div class="le-timeline-hint">Drag segment to move · Drag edges to resize · Drag ↕ handle for Y-offset · Scroll to zoom</div>
+    <div class="le-timeline-hint" style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;">
+      <span>Drag segment to move · Drag edges to resize · Drag ↕ handle for Y-offset · Scroll to zoom · Click ruler to seek</span>
+      <div style="display:flex; gap:6px; align-items:center;">
+        <button id="leAddSeg" class="le-btn" title="Add segment at playhead">+ Add</button>
+        <button id="leSplitSeg" class="le-btn" title="Split selected segment at playhead">✂ Split</button>
+        <button id="leMergeSeg" class="le-btn" title="Merge selected segment with next">🔗 Merge</button>
+        <button id="leDelSeg" class="le-btn" title="Delete selected segment (Del)">🗑 Delete</button>
+      </div>
+    </div>
 
     <div class="le-table-wrap" id="leTable"></div>
 
@@ -277,6 +285,18 @@
       if (window.LE_Timeline && LE_Timeline.setPlayhead) {
         LE_Timeline.setPlayhead(vid.currentTime);
       }
+    });
+
+    // Segment CRUD buttons
+    document.getElementById('leAddSeg')?.addEventListener('click', () => LE.addSegment(vid.currentTime));
+    document.getElementById('leSplitSeg')?.addEventListener('click', () => {
+      if (LE.selectedIndex >= 0) LE.splitSegment(LE.selectedIndex, vid.currentTime);
+    });
+    document.getElementById('leMergeSeg')?.addEventListener('click', () => {
+      if (LE.selectedIndex >= 0) LE.mergeNextSegment(LE.selectedIndex);
+    });
+    document.getElementById('leDelSeg')?.addEventListener('click', () => {
+      if (LE.selectedIndex >= 0) LE.deleteSegment(LE.selectedIndex);
     });
 
     // Init editor, then register video/overlay listeners (initEditor clears old listeners)
