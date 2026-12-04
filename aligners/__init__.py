@@ -95,11 +95,11 @@ def _align_cascade(audio_path: str, lyrics_path: str, output_json: str = None, l
     except Exception as e:
         print(f"Aeneas alignment skipped/failed: {e}")
 
-    # Last resort: heuristic (auto-detects language from lyrics text)
+    # Last resort: heuristic (auto-detects language from lyrics text if language is None)
     print("Falling back to Heuristic alignment...")
     try:
         from .alignment_whisperx import _heuristic_align
-        res = _heuristic_align(audio_path, lyrics_path, output_json, language=None)
+        res = _heuristic_align(audio_path, lyrics_path, output_json, language=language)
         if res and os.path.exists(res):
             print("Heuristic alignment succeeded.")
             return res

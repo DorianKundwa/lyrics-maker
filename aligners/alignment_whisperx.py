@@ -276,7 +276,7 @@ def _token_similarity(uw: str, aw: str) -> float:
         return COST_PARTIAL
     if len(shorter) >= 3 and shorter in longer:
         return COST_PARTIAL
-    if min(len(uw), len(aw)) >= 4 and SequenceMatcher(None, uw, aw).ratio() >= 0.8:
+    if min(len(uw), len(aw)) >= 3 and SequenceMatcher(None, uw, aw).ratio() >= 0.75:
         return COST_PARTIAL
     return COST_MISMATCH
 
@@ -446,14 +446,19 @@ def _fill_word_gaps(
             # near the previous anchor rather than stretching it far ahead.
             span = max(MIN_LINE_DUR * count, min(gap_end - gap_start, MAX_WORD_GAP_SEC))
 
-        step  = span / count
-        start = gap_start
-
-        for k in range(i, j):
-            words[k]["start"] = round(start + (k - i) * step, 3)
+        # Distribute the span across unmatched words proportional to their
+        # character length so short words ("I", "a") don't steal time from
+        # long words ("unbelievable").
+        weights = [max(1, len(_norm_word(words[k].get("word", "")))) for k in range(i, j)]
+        total_weight = sum(weights)
+        cursor = gap_start
+        for idx, k in enumerate(range(i, j)):
+            dur = span * (weights[idx] / total_weight)
+            words[k]["start"] = round(cursor, 3)
             words[k]["end"]   = round(
-                min(gap_end, words[k]["start"] + max(step * 0.85, MIN_LINE_DUR)), 3
+                min(gap_end, cursor + max(dur * 0.85, MIN_LINE_DUR)), 3
             )
+            cursor += dur
 
         i = j
 
@@ -466,6 +471,7 @@ def _map_asr_words_to_lyrics(
     asr_words:   List[dict],
     lyric_lines: List[str],
     audio_duration: float,
+    lang: str = "en",
 ) -> List[dict]:
     """
     1. Flatten all lyric lines into a word list; run global DP.
@@ -478,7 +484,7 @@ def _map_asr_words_to_lyrics(
     user_words:   List[str] = []
     word_to_line: List[int] = []
     for li, line in enumerate(lyric_lines):
-        for tok in _tokenize(line):
+        for tok in _tokenize(line, lang=lang):
             user_words.append(tok)
             word_to_line.append(li)
 
@@ -720,6 +726,7 @@ def align(
         # Strategy 2: Monkey-patch torch.load to force weights_only=False
         # (fallback for when safe_globals alone isn't enough)
         _orig_torch_load = torch.load
+        _orig_ts_load = getattr(torch.serialization, 'load', None)
         def _patched_load(*args, **kwargs):
             kwargs['weights_only'] = False
             if not torch.cuda.is_available() and not kwargs.get('map_location'):
@@ -808,7 +815,7 @@ def align(
             raise RuntimeError("WhisperX returned no word timestamps (VAD or ASR found no speech)")
 
         print("[whisperx] Mapping to user lyrics (global DP + matched-anchor bounds)...")
-        fragments = _map_asr_words_to_lyrics(asr_words, lyric_lines, audio_duration)
+        fragments = _map_asr_words_to_lyrics(asr_words, lyric_lines, audio_duration, lang=detected_lang)
 
         with open(output_json, "w", encoding="utf-8") as f:
             json.dump({"fragments": fragments}, f, indent=2, ensure_ascii=False)
@@ -823,6 +830,23 @@ def align(
             raise
         print("[whisperx] Using heuristic fallback.")
         return _heuristic_align(wav_path, lyrics_path, output_json, language=lang)
+    finally:
+        try:
+            torch.load = _orig_torch_load
+            if _orig_ts_load is not None:
+                torch.serialization.load = _orig_ts_load
+        except Exception:
+            pass
+        try:
+            import gc
+            for _m_name in ("model", "model_a"):
+                if _m_name in locals():
+                    del locals()[_m_name]
+            gc.collect()
+            if "torch" in locals() and torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
 
 
 # ---------------------------------------------------------------------------

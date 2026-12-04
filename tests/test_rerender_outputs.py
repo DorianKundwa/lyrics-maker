@@ -67,13 +67,13 @@ def test_render_timeout_defaults_and_bounds(monkeypatch):
     import concurrency
 
     monkeypatch.delenv("LYRIC_RENDER_TIMEOUT", raising=False)
-    assert concurrency.render_timeout() == 1800.0
+    assert concurrency.render_timeout() == 7200.0
     monkeypatch.setenv("LYRIC_RENDER_TIMEOUT", "900")
     assert concurrency.render_timeout() == 900.0
     monkeypatch.setenv("LYRIC_RENDER_TIMEOUT", "5")
     assert concurrency.render_timeout() == 60.0
     monkeypatch.setenv("LYRIC_RENDER_TIMEOUT", "not-a-number")
-    assert concurrency.render_timeout() == 1800.0
+    assert concurrency.render_timeout() == 7200.0
 
 
 def test_finished_rerender_records_are_pruned(monkeypatch, tmp_path):

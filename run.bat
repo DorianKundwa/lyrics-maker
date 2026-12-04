@@ -18,6 +18,7 @@ set "PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python"
 if not defined LYRIC_JOB_CONCURRENCY set "LYRIC_JOB_CONCURRENCY=3"
 if not defined LYRIC_STEM_CONCURRENCY set "LYRIC_STEM_CONCURRENCY=1"
 if not defined LYRIC_ALIGN_CONCURRENCY set "LYRIC_ALIGN_CONCURRENCY=1"
+if not defined LYRIC_RENDER_TIMEOUT set "LYRIC_RENDER_TIMEOUT=7200"
 
 echo =========================================
 echo       Starting LyricForge Server...

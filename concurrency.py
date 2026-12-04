@@ -105,12 +105,12 @@ def render_timeout() -> float:
 
     A hung FFmpeg or Demucs call used to hold its job slot until the app was
     restarted; there was no wall-clock limit anywhere. LYRIC_RENDER_TIMEOUT
-    overrides the 30-minute default.
+    overrides the 2-hour default.
     """
     try:
-        seconds = float(os.environ.get("LYRIC_RENDER_TIMEOUT", "1800"))
+        seconds = float(os.environ.get("LYRIC_RENDER_TIMEOUT", "7200"))
     except ValueError:
-        return 1800.0
+        return 7200.0
     return max(60.0, seconds)
 
 
