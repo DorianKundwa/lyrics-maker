@@ -39,6 +39,8 @@
   let cssWidth     = 800;
   let playheadTime = 0;
   let seekHandler  = null;
+  let waveformPeaks = null; // Float32Array of normalized [0..1] peaks
+  let waveformRate  = 50;   // peaks per second
   let drag         = null;
   let isPanning    = false;
   let panStartX    = 0;
@@ -109,6 +111,7 @@
     ctx.fillRect(0, 0, W, CANVAS_H);
 
     _drawRuler(W);
+    _drawWaveform(W);
 
     if (!segments || !segments.length) {
       ctx.fillStyle = '#6b7280';
@@ -121,6 +124,25 @@
 
     segments.forEach((seg, i) => _drawSegment(seg, i));
     _drawPlayhead();
+  }
+
+  function _drawWaveform(W) {
+    if (!waveformPeaks || !waveformPeaks.length) return;
+    const midY = BAR_Y + BAR_H / 2;
+    const maxH = (BAR_H / 2) - 4;
+    ctx.save();
+    ctx.fillStyle = 'rgba(148, 163, 184, 0.22)';
+    const stepPx = Math.max(1, Math.floor(W / 1800));
+    for (let x = 0; x < W; x += stepPx) {
+      const t = _xToTime(x);
+      const idx = Math.floor(t * waveformRate);
+      if (idx >= waveformPeaks.length) break;
+      const amp = waveformPeaks[idx] * maxH;
+      if (amp > 0.5) {
+        ctx.fillRect(x, midY - amp, stepPx, amp * 2);
+      }
+    }
+    ctx.restore();
   }
 
   function _drawPlayhead() {
@@ -447,7 +469,42 @@
     seekHandler = fn;
   }
 
+  async function loadWaveform(audioUrl) {
+    try {
+      const res = await fetch(audioUrl);
+      if (!res.ok) return;
+      const buf = await res.arrayBuffer();
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      const ac = new AudioCtx();
+      const decoded = await ac.decodeAudioData(buf);
+      const ch = decoded.getChannelData(0);
+      const sr = decoded.sampleRate;
+      const hop = Math.max(1, Math.floor(sr / waveformRate));
+      const count = Math.ceil(ch.length / hop);
+      const peaks = new Float32Array(count);
+      let maxPeak = 0.001;
+      for (let i = 0; i < count; i++) {
+        let peak = 0;
+        const start = i * hop;
+        const end = Math.min(ch.length, start + hop);
+        for (let j = start; j < end; j++) {
+          const v = Math.abs(ch[j]);
+          if (v > peak) peak = v;
+        }
+        peaks[i] = peak;
+        if (peak > maxPeak) maxPeak = peak;
+      }
+      for (let i = 0; i < count; i++) peaks[i] /= maxPeak;
+      waveformPeaks = peaks;
+      ac.close().catch(() => {});
+      draw(LE.segments);
+    } catch (err) {
+      console.warn('[LE] Waveform load skipped:', err);
+    }
+  }
+
   // ── Public API ───────────────────────────────────────────────────────────────
 
-  window.LE_Timeline = { init, draw, setPlayhead, onSeek };
+  window.LE_Timeline = { init, draw, setPlayhead, onSeek, loadWaveform };
 })();

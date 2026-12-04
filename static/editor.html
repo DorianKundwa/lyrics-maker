@@ -304,6 +304,9 @@
       if (window.LE_Timeline && LE_Timeline.onSeek) {
         LE_Timeline.onSeek(t => { vid.currentTime = t; });
       }
+      if (window.LE_Timeline && LE_Timeline.loadWaveform) {
+        LE_Timeline.loadWaveform(`/api/alignment_audio/${jobId}`);
+      }
       LE.onSelect(i => {
         const seg = LE.segments[i];
         if (seg) {
