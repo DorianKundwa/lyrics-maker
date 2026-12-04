@@ -111,6 +111,36 @@
     }
   }
 
+  // ── Re-align → POST /api/realign/<job_id> ────────────────────────────────────
+
+  async function realign() {
+    if (!LE.jobId || !LE.segments.length) return;
+    const engine = document.getElementById('leAlignEngine')?.value || 'auto';
+    const btn = document.getElementById('leRealign');
+    if (btn) btn.disabled = true;
+    _setStatus(`Aligning (${engine})…`, 'pending');
+    try {
+      const res = await fetch(`/api/realign/${LE.jobId}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ engine, segments: LE.segments }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      LE.pushUndo();
+      LE.segments = data.segments || [];
+      LE.selectedIndex = LE.segments.length ? 0 : -1;
+      LE.notify();
+      _setStatus(`Aligned (${engine}) ✓`, 'ok');
+      setTimeout(() => _setStatus('', ''), 3000);
+    } catch (err) {
+      _setStatus(`Align failed: ${err.message}`, 'err');
+      console.error('[LE] realign:', err);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
   // ── Reset ─────────────────────────────────────────────────────────────────────
 
   function reset() {
@@ -217,6 +247,7 @@
     document.getElementById('leReset')   ?.addEventListener('click', reset);
     document.getElementById('leSave')    ?.addEventListener('click', save);
     document.getElementById('leRerender')?.addEventListener('click', rerender);
+    document.getElementById('leRealign') ?.addEventListener('click', realign);
 
     // Color picker change listeners
     const _colorMap = {
@@ -250,5 +281,5 @@
 
   // ── Public API ────────────────────────────────────────────────────────────────
 
-  window.LE_Actions = { initEditor, save, reset, scheduleAutoSave };
+  window.LE_Actions = { initEditor, save, reset, realign, scheduleAutoSave };
 })();

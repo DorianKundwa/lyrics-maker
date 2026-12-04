@@ -237,6 +237,15 @@
         <button id="leSplitSeg" class="le-btn" title="Split selected segment at playhead">✂ Split</button>
         <button id="leMergeSeg" class="le-btn" title="Merge selected segment with next">🔗 Merge</button>
         <button id="leDelSeg" class="le-btn" title="Delete selected segment (Del)">🗑 Delete</button>
+        <span style="width:1px; height:18px; background:var(--border); margin:0 2px;"></span>
+        <select id="leAlignEngine" class="le-style-select" aria-label="Alignment engine" style="padding:4px 8px; font-size:.76rem;">
+          <option value="auto">Auto (Cascade)</option>
+          <option value="whisperx">WhisperX</option>
+          <option value="combo">Combo (MMS + Whisper)</option>
+          <option value="forced">MMS Forced</option>
+          <option value="aeneas">Aeneas</option>
+        </select>
+        <button id="leRealign" class="le-btn" title="Re-align lyrics using selected engine">⚡ Re-align</button>
       </div>
     </div>
 

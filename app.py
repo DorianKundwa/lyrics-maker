@@ -2326,6 +2326,78 @@ async def patch_alignment(job_id: str, request: Request):
         return JSONResponse({"error": str(e)}, status_code=500)
 
 
+@app.post("/api/realign/{job_id}")
+async def realign_job(job_id: str, request: Request):
+    """Re-run alignment on the job's audio using the selected aligner engine."""
+    if not _valid_job_id(job_id):
+        return JSONResponse({"error": "Invalid job id."}, status_code=400)
+    original = ALIGN_DIR / f"{job_id}_alignment.json"
+    if not original.exists():
+        return JSONResponse({"error": "Alignment not found"}, status_code=404)
+    try:
+        body = await request.json()
+        engine = str(body.get("engine") or "auto").strip().lower()
+        allowed = {"auto", "whisperx", "combo", "forced", "aeneas"}
+        if engine not in allowed:
+            return JSONResponse({"error": f"Unknown engine: {engine}"}, status_code=400)
+
+        corrected = ALIGN_DIR / f"{job_id}_alignment_corrected.json"
+        source = corrected if corrected.exists() else original
+        base = json.loads(source.read_text(encoding="utf-8"))
+
+        audio_path = str(base.get("audio_path") or "")
+        if not audio_path or not Path(audio_path).exists():
+            return JSONResponse({"error": "Source audio not found"}, status_code=404)
+
+        segs_in = body.get("segments") or base.get("segments") or []
+        lines = [str(s.get("text") or "").strip() for s in segs_in if str(s.get("text") or "").strip()]
+        if not lines:
+            return JSONResponse({"error": "No lyric text to align"}, status_code=400)
+
+        job_dir = ALIGN_DIR / job_id
+        job_dir.mkdir(exist_ok=True)
+        lyrics_file = job_dir / "realign_lyrics.txt"
+        out_json = job_dir / "realign_out.json"
+        lyrics_file.write_text("\n".join(lines), encoding="utf-8")
+        language = base.get("language") or "en"
+
+        def _do_align():
+            import aligners
+            with aligners.align_stage():
+                if engine == "auto":
+                    return aligners._align_cascade(audio_path, str(lyrics_file), str(out_json), language)
+                if engine == "aeneas":
+                    from aligners.alignment_aeneas import align as aeneas_align
+                    return aeneas_align(audio_path, str(lyrics_file), str(out_json), language=None)
+                return aligners._run_engine(engine, audio_path, str(lyrics_file), str(out_json), language)
+
+        res_path = await asyncio.to_thread(_do_align)
+        if not res_path or not Path(res_path).exists():
+            return JSONResponse({"error": f"{engine} alignment produced no output"}, status_code=500)
+
+        raw = json.loads(Path(res_path).read_text(encoding="utf-8"))
+        raw_segs = raw if isinstance(raw, list) else raw.get("segments", [])
+        new_segs = []
+        for idx, s in enumerate(raw_segs):
+            seg_obj = {
+                "index": idx,
+                "start": round(float(s.get("start", 0.0)), 3),
+                "end": round(float(s.get("end", 0.0)), 3),
+                "text": str(s.get("text", "")).strip(),
+                "x_offset": 0,
+                "y_offset": 0,
+            }
+            if isinstance(s.get("words"), list):
+                seg_obj["words"] = s["words"]
+            new_segs.append(seg_obj)
+
+        base["segments"] = new_segs
+        corrected.write_text(json.dumps(base, ensure_ascii=False, indent=2), encoding="utf-8")
+        return JSONResponse({"ok": True, "segments": new_segs, "engine": engine})
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
 @app.post("/rerender/{job_id}")
 async def start_rerender(job_id: str, background_tasks: BackgroundTasks):
     """Trigger a re-render using the (possibly corrected) alignment."""
