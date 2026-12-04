@@ -28,6 +28,7 @@
         <td class="le-td le-time" data-field="end"   data-i="${i}">${LE.toDisplay(s.end)}</td>
         <td class="le-td le-dur">${(s.end - s.start).toFixed(2)}s</td>
         <td class="le-td le-text" data-field="text"     data-i="${i}">${esc(s.text)}</td>
+        <td class="le-td le-yoff" data-field="x_offset" data-i="${i}">${s.x_offset || 0}</td>
         <td class="le-td le-yoff" data-field="y_offset" data-i="${i}">${s.y_offset || 0}</td>
       </tr>`;
     }).join('');
@@ -42,6 +43,7 @@
               <th class="le-th">End</th>
               <th class="le-th">Dur</th>
               <th class="le-th le-th-text">Text <span style="font-weight:400;opacity:.5">(dbl-click to edit)</span></th>
+              <th class="le-th">X (px)</th>
               <th class="le-th">Y (px)</th>
             </tr>
           </thead>
@@ -74,6 +76,7 @@
     const rawVal =
       field === 'start'    ? LE.toDisplay(seg.start)
       : field === 'end'    ? LE.toDisplay(seg.end)
+      : field === 'x_offset' ? (seg.x_offset || 0)
       : field === 'y_offset' ? (seg.y_offset || 0)
       : seg.text;
 
@@ -98,12 +101,12 @@
         next = field === 'start'
           ? Math.min(seg.end - 0.05, parsed)
           : Math.max(seg.start + 0.05, parsed);
-      } else if (field === 'y_offset') {
+      } else if (field === 'y_offset' || field === 'x_offset') {
         next = parseInt(val, 10) || 0;
       } else {
         next = val;
       }
-      const prev = field === 'y_offset' ? (seg.y_offset || 0) : seg[field];
+      const prev = (field === 'y_offset' || field === 'x_offset') ? (seg[field] || 0) : seg[field];
       if (next === prev) { LE.notify(); return; }     // blur without a change
       LE.pushUndo();
       seg[field] = next;

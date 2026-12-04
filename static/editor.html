@@ -271,11 +271,19 @@
     vid.addEventListener('seeked', () => aud.currentTime = vid.currentTime);
     vid.addEventListener('ratechange', () => aud.playbackRate = vid.playbackRate);
 
-    // Update overlay continuously during playback
-    vid.addEventListener('timeupdate', renderOverlay);
+    // Update overlay & timeline playhead continuously during playback
+    vid.addEventListener('timeupdate', () => {
+      renderOverlay();
+      if (window.LE_Timeline && LE_Timeline.setPlayhead) {
+        LE_Timeline.setPlayhead(vid.currentTime);
+      }
+    });
 
     // Init editor, then register video/overlay listeners (initEditor clears old listeners)
     LE_Actions.initEditor(jobId).then(() => {
+      if (window.LE_Timeline && LE_Timeline.onSeek) {
+        LE_Timeline.onSeek(t => { vid.currentTime = t; });
+      }
       LE.onSelect(i => {
         const seg = LE.segments[i];
         if (seg) {

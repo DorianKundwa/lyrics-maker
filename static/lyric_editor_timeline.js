@@ -35,11 +35,14 @@
 
   // ── State ────────────────────────────────────────────────────────────────────
   let canvas, ctx, container;
-  let pixPerSec  = 80;
-  let drag       = null;
-  let isPanning  = false;
-  let panStartX  = 0;
-  let panScrollX = 0;
+  let pixPerSec    = 80;
+  let cssWidth     = 800;
+  let playheadTime = 0;
+  let seekHandler  = null;
+  let drag         = null;
+  let isPanning    = false;
+  let panStartX    = 0;
+  let panScrollX   = 0;
   let _initialized = false;
 
   // ── Public: init ─────────────────────────────────────────────────────────────
@@ -50,7 +53,6 @@
     if (!canvas || !container) return;
 
     ctx = null;  // will be created on first draw
-    canvas.height = CANVAS_H;
 
     _resize();
     if (!_initialized) {
@@ -62,7 +64,7 @@
       canvas.addEventListener('wheel',     _onWheel, { passive: false });
     }
 
-    LE.onChange(draw);
+    LE.onChange(() => _resize());
     LE.onSelect(() => draw(LE.segments));
   }
 
@@ -70,10 +72,19 @@
 
   function _resize() {
     if (!canvas || !container) return;
-    const dur = LE.totalDuration || Math.max(...(LE.segments || []).map(s => s.end), 300);
-    const newW = Math.max(container.clientWidth, dur * pixPerSec);
-    if (canvas.width !== newW) {
-      canvas.width = newW;
+    const dur = Math.max(
+      LE.totalDuration || 0,
+      ...(LE.segments || []).map(s => s.end || 0),
+      300
+    );
+    const newW = Math.max(container.clientWidth, Math.ceil(dur * pixPerSec));
+    const dpr = window.devicePixelRatio || 1;
+    if (cssWidth !== newW || canvas.width !== Math.round(newW * dpr)) {
+      cssWidth = newW;
+      canvas.width = Math.round(newW * dpr);
+      canvas.height = Math.round(CANVAS_H * dpr);
+      canvas.style.width = newW + 'px';
+      canvas.style.height = CANVAS_H + 'px';
     }
     draw(LE.segments);
   }
@@ -86,9 +97,11 @@
   // ── Draw ─────────────────────────────────────────────────────────────────────
 
   function draw(segments) {
-    if (!canvas || !canvas.width) return;
+    if (!canvas || !cssWidth) return;
     if (!ctx) ctx = canvas.getContext('2d');
-    const W = canvas.width;
+    const dpr = window.devicePixelRatio || 1;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const W = cssWidth;
 
     // Background
     ctx.clearRect(0, 0, W, CANVAS_H);
@@ -102,10 +115,32 @@
       ctx.font = '12px DM Sans, sans-serif';
       ctx.textAlign = 'center';
       ctx.fillText('No segments', W / 2, BAR_Y + BAR_H / 2);
+      _drawPlayhead();
       return;
     }
 
     segments.forEach((seg, i) => _drawSegment(seg, i));
+    _drawPlayhead();
+  }
+
+  function _drawPlayhead() {
+    const px = _timeToX(playheadTime);
+    ctx.save();
+    ctx.strokeStyle = '#ff3c64';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(px, 0);
+    ctx.lineTo(px, CANVAS_H);
+    ctx.stroke();
+
+    ctx.fillStyle = '#ff3c64';
+    ctx.beginPath();
+    ctx.moveTo(px - 5, 0);
+    ctx.lineTo(px + 5, 0);
+    ctx.lineTo(px, 7);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
   }
 
   function _drawRuler(W) {
@@ -262,6 +297,18 @@
     const rect = canvas.getBoundingClientRect();
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
+
+    // Click on ruler → scrub/seek playhead
+    if (y <= RULER_H) {
+      e.preventDefault();
+      drag = { type: 'scrub' };
+      const t = Math.max(0, _xToTime(x));
+      playheadTime = t;
+      if (seekHandler) seekHandler(t);
+      draw(LE.segments);
+      return;
+    }
+
     const hit = _hit(x, y);
     if (!hit) return;
 
@@ -295,10 +342,19 @@
 
     if (!drag) {
       // Hover cursor hint
-      if (x >= 0 && x <= canvas.width && y >= 0 && y <= canvas.height) {
+      if (x >= 0 && x <= cssWidth && y >= 0 && y <= CANVAS_H) {
+        if (y <= RULER_H) { canvas.style.cursor = 'pointer'; return; }
         const hit = _hit(x, y);
         canvas.style.cursor = hit ? _cursor(hit.type) : 'default';
       }
+      return;
+    }
+
+    if (drag.type === 'scrub') {
+      const t = Math.max(0, _xToTime(x));
+      playheadTime = t;
+      if (seekHandler) seekHandler(t);
+      draw(LE.segments);
       return;
     }
 
@@ -337,8 +393,10 @@
       return;
     }
     if (!drag) return;
+    const wasScrub = drag.type === 'scrub';
     canvas.style.cursor = 'default';
     drag = null;
+    if (wasScrub) return;
     LE.notify();
     if (typeof LE_Actions !== 'undefined') LE_Actions.scheduleAutoSave();
   }
@@ -372,7 +430,24 @@
          : 'ew-resize';
   }
 
+  function setPlayhead(t) {
+    playheadTime = Math.max(0, t || 0);
+    if (container && canvas) {
+      const px = _timeToX(playheadTime);
+      const left = container.scrollLeft;
+      const right = left + container.clientWidth;
+      if (px < left || px > right - 40) {
+        container.scrollLeft = Math.max(0, px - container.clientWidth * 0.25);
+      }
+    }
+    draw(LE.segments);
+  }
+
+  function onSeek(fn) {
+    seekHandler = fn;
+  }
+
   // ── Public API ───────────────────────────────────────────────────────────────
 
-  window.LE_Timeline = { init, draw };
+  window.LE_Timeline = { init, draw, setPlayhead, onSeek };
 })();
