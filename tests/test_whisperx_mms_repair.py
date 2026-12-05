@@ -37,11 +37,11 @@ def test_repair_with_mms_fa_updates_flagged_fragment(tmp_path, monkeypatch):
 
     out = wx._repair_with_mms_fa(fragments, str(wav), 6.0)
     assert out[1]["repaired_by"] == "mms_fa"
-    # Window starts at prev_end = 1.8, so 1.8 + 0.4 = 2.2, 1.8 + 1.6 = 3.4
-    assert out[1]["begin"] == pytest.approx(2.2, abs=0.01)
-    assert out[1]["end"] == pytest.approx(3.4, abs=0.01)
+    # Window starts at max(0, prev_end - 0.5) = 1.3, so 1.3 + 0.4 = 1.7, 1.3 + 1.6 = 2.9
+    assert out[1]["begin"] == pytest.approx(1.7, abs=0.01)
+    assert out[1]["end"] == pytest.approx(2.9, abs=0.01)
     assert len(out[1]["words"]) == 2
-    assert out[1]["words"][0]["start"] == pytest.approx(2.2, abs=0.01)
+    assert out[1]["words"][0]["start"] == pytest.approx(1.7, abs=0.01)
     # Unflagged neighbors untouched
     assert "repaired_by" not in out[0]
     assert "repaired_by" not in out[2]
