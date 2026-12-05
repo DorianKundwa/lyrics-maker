@@ -467,6 +467,114 @@ def _fill_word_gaps(
 # Core mapping: global DP then per-line matched-anchor bounds
 # ---------------------------------------------------------------------------
 
+def _needs_mms_repair(frag: dict) -> bool:
+    """Return True if a WhisperX fragment has low confidence or missing/interpolated timing."""
+    b = frag.get("begin")
+    e = frag.get("end")
+    if b is None or e is None:
+        return True
+    if (float(e) - float(b)) < 0.15:
+        return True
+    if frag.get("interpolated"):
+        return True
+    if frag.get("match_ratio", 1.0) < 0.35:
+        return True
+    return False
+
+
+def _repair_with_mms_fa(fragments: List[dict], wav_path: str, audio_duration: float) -> List[dict]:
+    """
+    Re-align flagged/low-confidence WhisperX fragments in their local audio window
+    using MMS_FA forced alignment. Non-fatal if MMS_FA is unavailable.
+    """
+    flagged = [i for i, f in enumerate(fragments) if _needs_mms_repair(f) and (f.get("lines") or f.get("text"))]
+    if not flagged:
+        return fragments
+
+    try:
+        from .forced_align_mms import align_words as mms_align_words
+    except Exception:
+        return fragments
+
+    import wave
+    import tempfile
+
+    try:
+        with wave.open(wav_path, "rb") as wf:
+            n_channels = wf.getnchannels()
+            sampwidth = wf.getsampwidth()
+            framerate = wf.getframerate()
+            n_frames = wf.getnframes()
+            raw_bytes = wf.readframes(n_frames)
+    except Exception:
+        return fragments
+
+    bytes_per_sec = framerate * n_channels * sampwidth
+    repaired = 0
+
+    for i in flagged[:16]:  # cap repairs per track
+        frag = fragments[i]
+        text = " ".join(frag.get("lines") or [frag.get("text", "")]).strip()
+        if not text:
+            continue
+
+        prev_end = float(fragments[i - 1]["end"]) if i > 0 and fragments[i - 1].get("end") is not None else 0.0
+        next_beg = float(fragments[i + 1]["begin"]) if i + 1 < len(fragments) and fragments[i + 1].get("begin") is not None else audio_duration
+        cur_b = float(frag.get("begin") if frag.get("begin") is not None else prev_end)
+        cur_e = float(frag.get("end") if frag.get("end") is not None else next_beg)
+
+        win_start = max(0.0, min(cur_b, prev_end))
+        win_end = min(audio_duration, max(cur_e, next_beg))
+        if win_end - win_start < 0.3:
+            continue
+
+        s_byte = int(win_start * framerate) * n_channels * sampwidth
+        e_byte = int(win_end * framerate) * n_channels * sampwidth
+        chunk = raw_bytes[s_byte:e_byte]
+        if len(chunk) < bytes_per_sec * 0.2:
+            continue
+
+        tmp_slice = None
+        try:
+            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
+                tmp_slice = tf.name
+            with wave.open(tmp_slice, "wb") as out_wf:
+                out_wf.setnchannels(n_channels)
+                out_wf.setsampwidth(sampwidth)
+                out_wf.setframerate(framerate)
+                out_wf.writeframes(chunk)
+
+            res = mms_align_words(tmp_slice, [text])
+            if res and isinstance(res, list) and res[0].get("end", 0) > res[0].get("start", 0):
+                r = res[0]
+                frag["begin"] = round(win_start + float(r["start"]), 3)
+                frag["end"] = round(win_start + float(r["end"]), 3)
+                if isinstance(r.get("words"), list):
+                    frag["words"] = [
+                        {
+                            **w,
+                            "start": round(win_start + float(w["start"]), 3),
+                            "end": round(win_start + float(w["end"]), 3),
+                        }
+                        for w in r["words"]
+                        if "start" in w and "end" in w
+                    ]
+                frag["repaired_by"] = "mms_fa"
+                repaired += 1
+        except Exception:
+            continue
+        finally:
+            if tmp_slice and os.path.exists(tmp_slice):
+                try:
+                    os.remove(tmp_slice)
+                except OSError:
+                    pass
+
+    if repaired:
+        print(f"[whisperx] MMS_FA repaired {repaired}/{len(flagged)} flagged lines.")
+    return fragments
+
+
 def _map_asr_words_to_lyrics(
     asr_words:   List[dict],
     lyric_lines: List[str],
@@ -840,6 +948,7 @@ def align(
 
         print("[whisperx] Mapping to user lyrics (global DP + matched-anchor bounds)...")
         fragments = _map_asr_words_to_lyrics(asr_words, lyric_lines, audio_duration, lang=detected_lang)
+        fragments = _repair_with_mms_fa(fragments, wav_path, audio_duration)
 
         with open(output_json, "w", encoding="utf-8") as f:
             json.dump({"fragments": fragments}, f, indent=2, ensure_ascii=False)
