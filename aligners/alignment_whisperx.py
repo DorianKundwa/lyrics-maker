@@ -510,9 +510,11 @@ def _repair_with_mms_fa(fragments: List[dict], wav_path: str, audio_duration: fl
         return fragments
 
     bytes_per_sec = framerate * n_channels * sampwidth
+    max_repairs = int(os.environ.get("WHISPERX_MMS_REPAIR_MAX", "32"))
+    targets = flagged if max_repairs <= 0 else flagged[:max_repairs]
     repaired = 0
 
-    for i in flagged[:16]:  # cap repairs per track
+    for i in targets:
         frag = fragments[i]
         text = " ".join(frag.get("lines") or [frag.get("text", "")]).strip()
         if not text:
@@ -523,8 +525,9 @@ def _repair_with_mms_fa(fragments: List[dict], wav_path: str, audio_duration: fl
         cur_b = float(frag.get("begin") if frag.get("begin") is not None else prev_end)
         cur_e = float(frag.get("end") if frag.get("end") is not None else next_beg)
 
-        win_start = max(0.0, min(cur_b, prev_end))
-        win_end = min(audio_duration, max(cur_e, next_beg))
+        # Pad by 0.5s around neighbor bounds so slightly off neighbors don't clip the line
+        win_start = max(0.0, min(cur_b, prev_end) - 0.5)
+        win_end = min(audio_duration, max(cur_e, next_beg) + 0.5)
         if win_end - win_start < 0.3:
             continue
 
