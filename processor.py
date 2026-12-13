@@ -80,6 +80,32 @@ def get_media_duration(path: str | Path) -> float:
     return float(data["format"]["duration"])
 
 
+def _media_duration_or_none(path: str | Path) -> float | None:
+    try:
+        duration = get_media_duration(path)
+    except Exception as exc:
+        print(f"Could not read the duration of {path}: {exc}")
+        return None
+    return duration if duration > 0 else None
+
+
+def _render_inputs(bg_path: str | Path, audio_path: str | Path) -> list[str]:
+    """FFmpeg input arguments for a background plus one audio track."""
+    return _get_ffmpeg_base(bg_path) + ["-i", str(bg_path), "-i", str(audio_path)]
+
+
+def _output_limits(audio_path: str | Path, duration: float | None = None) -> list[str]:
+    """Stream mapping and length for a looped background.
+
+    The streams are named so a video background's own sound can never replace the
+    song. The length is explicit because `-shortest` does not stop a
+    `-stream_loop -1` video input in any reasonable time.
+    """
+    duration = duration or _media_duration_or_none(audio_path)
+    length = ["-t", f"{duration:.3f}"] if duration else ["-shortest"]
+    return ["-map", "0:v:0", "-map", "1:a:0", *length]
+
+
 def concat_audio(files: list[Path], output: Path) -> Path:
     """Concatenate a list of audio files using ffmpeg concat filter to handle mixed formats."""
     if not files:
@@ -152,17 +178,56 @@ def _lrc_fraction_seconds(fraction: str | None) -> float:
     return int(fraction) / (10 ** len(fraction))
 
 
-def parse_lyrics(lyrics_path: str | Path) -> list[tuple[float | None, str]]:
+# SRT / WebVTT cue timing: "00:00:05,000 --> 00:00:08,000" (hours optional).
+_CUE_TIME = r"(?:(\d+):)?(\d{1,2}):(\d{1,2})[,.](\d{1,3})"
+_CUE_RE = re.compile(rf"^\s*{_CUE_TIME}\s*-->\s*{_CUE_TIME}")
+_CUE_MARKUP_RE = re.compile(r"<[^>]*>|\{\\[^}]*\}")
+
+
+def _cue_seconds(hours, minutes, seconds, fraction) -> float:
+    return (int(hours or 0) * 3600 + int(minutes) * 60 + int(seconds)
+            + _lrc_fraction_seconds(fraction))
+
+
+def _parse_cues(text: str) -> list[tuple[float, float, str]]:
+    """SRT/VTT cues as (start, end, text); empty when the file has none."""
+    lines = text.splitlines()
+    cue_lines = [i for i, line in enumerate(lines) if _CUE_RE.match(line)]
+    cues = []
+    for position, index in enumerate(cue_lines):
+        match = _CUE_RE.match(lines[index])
+        stop = cue_lines[position + 1] if position + 1 < len(cue_lines) else len(lines)
+        body = []
+        for line in lines[index + 1:stop]:
+            if not line.strip():
+                break
+            body.append(line)
+        cleaned = _clean_genius_line(_CUE_MARKUP_RE.sub("", " ".join(body)))
+        if cleaned:
+            start = _cue_seconds(*match.groups()[:4])
+            end = _cue_seconds(*match.groups()[4:])
+            cues.append((round(start, 3), round(max(start, end), 3), cleaned))
+    return sorted(cues, key=lambda item: item[0])
+
+
+def parse_timed_lyrics(
+    lyrics_path: str | Path,
+) -> list[tuple[float | None, float | None, str]]:
     """
-    Parse lyrics file.
+    Parse lyrics file into (start, end, text).
     Supports:
       • LRC format  [mm:ss.xx] text — any fraction length, several timestamps
-        per line, and a [offset:±ms] session offset
-      • SRT-style   timestamp --> timestamp\\ntext
+        per line, and a [offset:±ms] session offset. A time tag with no text
+        ends the line before it (an instrumental break).
+      • SRT / WebVTT cues, with their own end times
       • Plain text  (no timestamps, auto-timed later)
-    Returns list of (timestamp_or_None, text).
+    start is None for untimed text; end is None when the file does not say.
     """
-    text = Path(lyrics_path).read_text(encoding="utf-8", errors="replace")
+    text = Path(lyrics_path).read_text(encoding="utf-8-sig", errors="replace")
+
+    cues = _parse_cues(text)
+    if cues:
+        return cues
 
     offset = 0.0
     offset_match = _LRC_OFFSET_RE.search(text)
@@ -175,21 +240,34 @@ def parse_lyrics(lyrics_path: str | Path) -> list[tuple[float | None, str]]:
     # LRC. A line may carry more than one timestamp ("[00:10][00:42]chorus"),
     # and lines without a time tag (metadata such as [ar:...]) are ignored.
     timed_lines: list[tuple[float, str]] = []
+    breaks: list[float] = []
     for raw in text.splitlines():
         tags = list(_LRC_TIME_RE.finditer(raw))
         if not tags:
             continue
         body = raw[tags[-1].end():].strip()
         cleaned = _clean_genius_line(body)
-        if not cleaned:
-            continue
         for tag in tags:
             mm, ss, fraction = tag.group(1), tag.group(2), tag.group(3)
             ts = int(mm) * 60 + int(ss) + _lrc_fraction_seconds(fraction) + offset
-            timed_lines.append((max(0.0, round(ts, 3)), cleaned))
+            ts = max(0.0, round(ts, 3))
+            if cleaned:
+                timed_lines.append((ts, cleaned))
+            else:
+                breaks.append(ts)
 
     if timed_lines:
-        return sorted(timed_lines, key=lambda item: item[0])
+        breaks.sort()
+        timed_lines.sort(key=lambda item: item[0])
+        result = []
+        for index, (start, line) in enumerate(timed_lines):
+            following = timed_lines[index + 1][0] if index + 1 < len(timed_lines) else None
+            end = next(
+                (b for b in breaks if b > start and (following is None or b < following)),
+                None,
+            )
+            result.append((start, end, line))
+        return result
 
     # Plain text – strip blank lines and section headers like [Chorus], [Verse 1], etc.
     lines = []
@@ -202,7 +280,12 @@ def parse_lyrics(lyrics_path: str | Path) -> list[tuple[float | None, str]]:
         cleaned = _clean_genius_line(s)
         if cleaned:
             lines.append(cleaned)
-    return [(None, line) for line in lines]
+    return [(None, None, line) for line in lines]
+
+
+def parse_lyrics(lyrics_path: str | Path) -> list[tuple[float | None, str]]:
+    """(timestamp_or_None, text) pairs; see parse_timed_lyrics."""
+    return [(start, text) for start, _end, text in parse_timed_lyrics(lyrics_path)]
 
 
 def _anchor_to_vocal_onset(
@@ -248,28 +331,33 @@ def _anchor_to_vocal_onset(
 
 
 def assign_timestamps(
-    lyrics: list[tuple[float | None, str]],
+    lyrics: list[tuple],
     total_duration: float,
     start_offset: float = 2.0,
 ) -> list[dict]:
     """
     Returns list of dicts with start, end, text, words.
-    If timestamps already exist they are used directly.
-    Otherwise the duration is split evenly with a brief lead-in.
+    Accepts (start, text) or (start, end, text) items. Existing timestamps are
+    used directly; otherwise the duration is split evenly with a brief lead-in.
+    A line with its own end time is marked "explicit_end".
     """
-    if lyrics and lyrics[0][0] is not None:
-        # already timed
-        timed = [(t, txt) for t, txt in lyrics]
-    else:
-        n = len(lyrics)
+    rows = [(item[0], item[1] if len(item) == 3 else None, item[-1]) for item in lyrics]
+    if rows and rows[0][0] is None:
         available = total_duration - start_offset
-        interval = available / max(n, 1)
-        timed = [(start_offset + i * interval, txt) for i, (_, txt) in enumerate(lyrics)]
+        interval = available / max(len(rows), 1)
+        rows = [(start_offset + i * interval, None, txt) for i, (_, _, txt) in enumerate(rows)]
 
     result = []
-    for i, (start, txt) in enumerate(timed):
-        end = timed[i + 1][0] if i + 1 < len(timed) else total_duration
-        result.append({"start": start, "end": end, "text": txt, "words": []})
+    for i, (start, explicit_end, txt) in enumerate(rows):
+        following = rows[i + 1][0] if i + 1 < len(rows) else total_duration
+        if explicit_end is not None and explicit_end > start:
+            # Overlapping cues would draw two lines on top of each other.
+            end = min(explicit_end, following) if following > start else explicit_end
+            result.append({"start": start, "end": end, "text": txt, "words": [],
+                           "explicit_end": True})
+        else:
+            result.append({"start": start, "end": max(following, start + 0.1),
+                           "text": txt, "words": []})
     return result
 
 
@@ -291,6 +379,20 @@ from lyric_styles import (  # noqa: E402,F401
 
 # ─── Thumbnail Generation ────────────────────────────────────────────────────
 
+def is_video_file(path: str | Path) -> bool:
+    mime, _ = mimetypes.guess_type(str(path))
+    return bool(mime and mime.startswith("video/"))
+
+
+def extract_video_frame(video_path: str | Path, frame_path: str | Path) -> Path:
+    """Save the first frame of a video as an image."""
+    _run_render(
+        ["ffmpeg", "-y", "-i", str(video_path), "-frames:v", "1", "-q:v", "2", str(frame_path)],
+        "Background frame extraction",
+    )
+    return Path(frame_path)
+
+
 def generate_thumbnail(
     bg_path: str | Path,
     output_path: str | Path,
@@ -303,9 +405,15 @@ def generate_thumbnail(
     # Decode to a bounded size: a 40-megapixel upload only needs a 1280x720
     # thumbnail, and the context manager releases the handle (Windows otherwise
     # keeps the upload folder locked, so cleanup silently fails).
+    frame_path = None
+    if is_video_file(bg_path):
+        frame_path = Path(output_path).with_name("_bg_frame.jpg")
+        bg_path = extract_video_frame(bg_path, frame_path)
     with Image.open(bg_path) as source:
         source.draft("RGB", (3840, 2160))
         img = source.convert("RGB")
+    if frame_path:
+        frame_path.unlink(missing_ok=True)
 
     # Smart crop to 16:9
     w, h = img.size
@@ -399,8 +507,7 @@ _FFMPEG_BASE_VIDEO = [
 ]
 
 def _get_ffmpeg_base(bg_path: str | Path) -> list[str]:
-    mime, _ = mimetypes.guess_type(str(bg_path))
-    if mime and mime.startswith('video/'):
+    if is_video_file(bg_path):
         return _FFMPEG_BASE_VIDEO
     return _FFMPEG_BASE_IMAGE
 
@@ -471,12 +578,13 @@ def generate_instrumental_video(
             f":x=40:y=40"
         )
 
-    cmd = _get_ffmpeg_base(bg_path) + [
-        "-i", str(bg_path),
-        "-i", str(audio),
+    cmd = [
+        *_render_inputs(bg_path, audio),
         "-vf", vf,
-        "-shortest",
-    ] + _video_encode_args() + [str(output_path)]
+        *_output_limits(audio),
+        *_video_encode_args(),
+        str(output_path),
+    ]
     _run_render(cmd, "Instrumental video render")
 
 
@@ -486,23 +594,30 @@ def write_timing_files(timed: list[dict], work_dir: Path) -> tuple[Path, Path]:
     Shared by the first render and the editor re-render, so a corrected video
     never ships beside the original, out-of-date subtitles.
     """
-    srt_lines = []
-    for i, item in enumerate(timed):
-        s, e = item["start"], item["end"]
-        sh, sm, ss, sms = int(s//3600), int((s%3600)//60), int(s%60), int((s%1)*1000)
-        eh, em, es, ems = int(e//3600), int((e%3600)//60), int(e%60), int((e%1)*1000)
-        srt_lines.append(
-            f"{i+1}\n{sh:02d}:{sm:02d}:{ss:02d},{sms:03d} --> "
-            f"{eh:02d}:{em:02d}:{es:02d},{ems:03d}\n{item['text']}\n"
-        )
+    def split_time(value: float, per_second: int) -> tuple[int, int, int]:
+        """(minutes, seconds, fraction), rounded once so 2.3 s is not 2.299."""
+        total = max(0, int(round(float(value) * per_second)))
+        seconds, fraction = divmod(total, per_second)
+        minutes, seconds = divmod(seconds, 60)
+        return minutes, seconds, fraction
+
+    def srt_time(value: float) -> str:
+        minutes, seconds, ms = split_time(value, 1000)
+        hours, minutes = divmod(minutes, 60)
+        return f"{hours:02d}:{minutes:02d}:{seconds:02d},{ms:03d}"
+
+    texts = [" ".join(str(item["text"]).split()) for item in timed]
+    srt_lines = [
+        f"{i + 1}\n{srt_time(item['start'])} --> {srt_time(item['end'])}\n{text}\n"
+        for i, (item, text) in enumerate(zip(timed, texts))
+    ]
     srt_path = work_dir / "lyrics.srt"
     srt_path.write_text("\n".join(srt_lines), encoding="utf-8")
 
     lrc_lines = []
-    for item in timed:
-        s = item["start"]
-        sm, ss, scs = int(s//60), int(s%60), int((s%1)*100)
-        lrc_lines.append(f"[{sm:02d}:{ss:02d}.{scs:02d}]{item['text']}")
+    for item, text in zip(timed, texts):
+        minutes, seconds, cs = split_time(item["start"], 100)
+        lrc_lines.append(f"[{minutes:02d}:{seconds:02d}.{cs:02d}]{text}")
     lrc_path = work_dir / "lyrics.lrc"
     lrc_path.write_text("\n".join(lrc_lines), encoding="utf-8")
     return srt_path, lrc_path
@@ -532,9 +647,12 @@ def generate_lyrics_video(
     work_dir = Path(output_path).parent
     audio = _build_audio(work_dir, Path(audio_path), Path(outro_path) if outro_path else None)
     duration = get_media_duration(audio)
+    # Lyrics belong to the song itself; the outro only gets its own line.
+    main_dur = get_media_duration(audio_path) if outro_path else duration
 
-    parsed = parse_lyrics(lyrics_path)
-    
+    timed_parsed = parse_timed_lyrics(lyrics_path)
+    parsed = [(start, text) for start, _end, text in timed_parsed]
+
     needs_alignment = parsed and parsed[0][0] is None
     if needs_alignment:
         print("Un-timed lyrics detected. Running intelligent alignment on vocals...")
@@ -588,9 +706,9 @@ def generate_lyrics_video(
                     print(f"Vocal onset anchoring skipped: {onset_err}")
         except Exception as e:
             print(f"Alignment engine failed: {e}. Falling back to even spacing.")
-            timed = assign_timestamps(parsed, duration)
+            timed = assign_timestamps(parsed, main_dur)
     else:
-        timed = assign_timestamps(parsed, duration)
+        timed = assign_timestamps(timed_parsed, main_dur)
 
     # Prevent the last lyric from staying on screen forever during an outro
     if timed:
@@ -601,18 +719,21 @@ def generate_lyrics_video(
             new_end = last_word_end + 1.0
             if new_end < last_item["end"]:
                 last_item["end"] = new_end
-        elif last_item["end"] - last_item["start"] > 8.0:
+        elif not last_item.get("explicit_end") and last_item["end"] - last_item["start"] > 8.0:
             # If no word-level timestamps, just cap at 8 seconds max
             last_item["end"] = last_item["start"] + 8.0
 
     if outro_path:
-        main_dur = get_media_duration(audio_path)
         outro_dur = get_media_duration(outro_path)
+        for item in timed:
+            if item["start"] < main_dur < item["end"]:
+                item["end"] = main_dur
         timed.append({
             "start": main_dur,
             "end": main_dur + outro_dur,
             "text": outro_text or "Thanks for watching!",
-            "words": []
+            "words": [],
+            "outro": True,
         })
 
     # Repair implausible word spacing before SRT/LRC/ASS are written, so the
@@ -635,12 +756,13 @@ def generate_lyrics_video(
     base_dir_escaped = _ass_escape_path(str(Path(__file__).parent.resolve()))
     vf = f"{_VIDEO_SCALE},subtitles={ass_path_escaped}:fontsdir={base_dir_escaped}"
 
-    cmd = _get_ffmpeg_base(bg_path) + [
-        "-i", str(bg_path),
-        "-i", str(audio),
+    cmd = [
+        *_render_inputs(bg_path, audio),
         "-vf", vf,
-        "-shortest",
-    ] + _video_encode_args() + [str(output_path)]
+        *_output_limits(audio, duration),
+        *_video_encode_args(),
+        str(output_path),
+    ]
     _run_render(cmd, "Lyrics video render")
 
     # Returned so the editor can keep word-level timings instead of re-reading
@@ -832,12 +954,15 @@ def rerender_lyrics_video(
     work_dir = Path(output_path).parent
     work_dir.mkdir(parents=True, exist_ok=True)
 
+    duration = _media_duration_or_none(audio_path)
     prepared = [_clean_word_timings(_retime_segment_words(segment)) for segment in segments]
     # Rewrite the timestamp files too: download-all used to pair a corrected
     # video with the original, uncorrected SRT/LRC.
     write_timing_files(prepared, work_dir)
     ass_content = generate_ass(
         prepared,
+        # Letterbox, bar and scanlines must last as long as the video does.
+        total_duration=duration or 0,
         font_name=font_name,
         font_size=font_size,
         word_highlight=word_highlight,
@@ -854,11 +979,12 @@ def rerender_lyrics_video(
     base_dir_escaped = _ass_escape_path(str(Path(__file__).parent.resolve()))
     vf = f"{_VIDEO_SCALE},subtitles={ass_escaped}:fontsdir={base_dir_escaped}"
 
-    cmd = _get_ffmpeg_base(bg_path) + [
-        "-i", str(bg_path),
-        "-i", str(audio_path),
+    cmd = [
+        *_render_inputs(bg_path, audio_path),
         "-vf", vf,
-        "-shortest",
-    ] + _video_encode_args() + [str(output_path)]
+        *_output_limits(audio_path, duration),
+        *_video_encode_args(),
+        str(output_path),
+    ]
 
     _run_render(cmd, "Corrected lyrics video render")

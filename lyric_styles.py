@@ -788,7 +788,8 @@ def generate_ass(
     style = STYLE_SPECS.get(lyric_style) or STYLE_SPECS["classic"]
     opts = sanitize_style_options(style.id, style_options)
     style = _compose_style(style, opts)
-    font_family = (font_name or "").strip() or style.preferred_font or "NEDO"
+    # The name sits in a comma-separated ASS header line.
+    font_family = re.sub(r"[{},\r\n]", "", font_name or "").strip() or style.preferred_font or "NEDO"
 
     size = max(10, int(round(font_size * style.scale)))
     primary = _hex_to_ass(active_color)
@@ -869,7 +870,11 @@ Style: Default,{font_family},{size},{primary},{second},&H00000000,{style.back},{
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
 
-    items = [_clean_word_timings(dict(item)) for item in timed_lyrics]
+    # A line break inside the text would cut the Dialogue line in half.
+    items = [
+        _clean_word_timings({**item, "text": " ".join(str(item.get("text", "") or "").split())})
+        for item in timed_lyrics
+    ]
     if not items:
         return header
 

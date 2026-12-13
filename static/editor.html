@@ -55,7 +55,8 @@
     flex: 1; display: flex; align-items: center; justify-content: center;
     background: #000; border-radius: 8px; overflow: hidden;
   }
-  video { max-width: 100%; max-height: 100%; width: 100%; object-fit: contain; }
+  /* Same shape and crop as the render, so overlay positions match the video. */
+  video { max-width: 100%; max-height: 100%; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; }
 
   /* Interactive overlay layer */
   #videoOverlay {
@@ -176,8 +177,7 @@
   <div class="col-left">
     <div class="le-title">▶ Preview</div>
     <div class="video-container">
-      <video id="previewVideo" muted controls></video>
-      <audio id="previewAudio"></audio>
+      <video id="previewVideo" controls playsinline></video>
       <div id="videoOverlay"></div>
     </div>
     <div style="font-size: 0.85rem; color: var(--muted); text-align: center;">
@@ -285,17 +285,11 @@
 
     // Load instrumental video and full audio
     const vid = document.getElementById('previewVideo');
-    const aud = document.getElementById('previewAudio');
     const overlay = document.getElementById('videoOverlay');
-    vid.src = `/api/download/${jobId}/instrumental`;
-    aud.src = `/api/alignment_audio/${jobId}`;
-
-    // Slave audio to video
-    vid.addEventListener('play', () => aud.play().catch(e=>{}));
-    vid.addEventListener('pause', () => aud.pause());
-    vid.addEventListener('seeking', () => aud.currentTime = vid.currentTime);
-    vid.addEventListener('seeked', () => aud.currentTime = vid.currentTime);
-    vid.addEventListener('ratechange', () => aud.playbackRate = vid.playbackRate);
+    // The preview is the job's own audio over its background, so it does not
+    // need a rendered instrumental video (optional, and cleaned up after a while).
+    vid.poster = `/api/alignment_bg/${jobId}`;
+    vid.src = `/api/alignment_audio/${jobId}`;
 
     // Update overlay & timeline playhead continuously during playback
     vid.addEventListener('timeupdate', () => {
@@ -378,6 +372,7 @@
     let isDragging = false;
     let dragStartX = 0, dragStartY = 0;
     let origXOff = 0, origYOff = 0;
+    let beforeDrag = null;
     let activeSegObj = null;
     let activeOverlayEl = null;
 
@@ -395,7 +390,7 @@
       // Auto-select in timeline/table
       const idx = LE.segments.indexOf(activeSegObj);
       if (idx !== -1) LE.select(idx);
-      LE.pushUndo();
+      beforeDrag = LE._snap();
     });
 
     window.addEventListener('mousemove', (e) => {
@@ -424,6 +419,8 @@
         if (activeOverlayEl) activeOverlayEl.classList.remove('dragging');
         activeOverlayEl = null;
         activeSegObj = null;
+        if (beforeDrag === LE._snap()) return;   // clicked, not moved
+        LE.pushUndo(beforeDrag);
         LE.notify();
         if (typeof LE_Actions !== 'undefined') LE_Actions.scheduleAutoSave();
       }
@@ -441,7 +438,7 @@
       activeSegs.forEach(seg => {
         const el = document.createElement('div');
         el.className = 'overlay-text';
-        if (Array.isArray(seg.words) && seg.words.length) {
+        if (LE.wordsMatchText(seg)) {
           seg.words.forEach((w, idx) => {
             const span = document.createElement('span');
             const ws = w.start ?? seg.start;

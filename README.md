@@ -85,7 +85,7 @@ python -m uvicorn app:app --host 127.0.0.1 --port 8000
 
 Then open **http://localhost:8000** in your browser.
 
-The server listens on `127.0.0.1` only, so other devices on your network can't reach it. To allow access from other machines, change the host to `0.0.0.0`, but only on a trusted network: the app has no login.
+The server listens on `127.0.0.1` only, so other devices on your network can't reach it. To allow access from other machines, change the host to `0.0.0.0`, but only on a trusted network: the app has no login. Also set `LYRIC_ALLOWED_HOSTS` to the name or IP address you type into the browser, or requests are refused.
 
 ---
 
@@ -353,8 +353,9 @@ to the combo repair pass; plain MMS_FA forced alignment ignores it.
 | `LYRIC_WHISPER_MODEL` | `small` | faster-whisper model used by the combo repair pass |
 | `LYRIC_JOB_CONCURRENCY` | `3` | Default for how many songs may render at once (1–4). The Slots control in the Concurrent jobs panel changes it while running and is saved |
 | `LYRIC_STEM_CONCURRENCY` | `1` | How many Demucs stem separations may run at once, process-wide |
-| `LYRIC_RENDER_TIMEOUT` | `1800` | Seconds a single FFmpeg/Demucs call may run before it is killed and the job fails with a timeout message |
+| `LYRIC_RENDER_TIMEOUT` | `7200` | Seconds a single FFmpeg/Demucs call may run before it is killed and the job fails with a timeout message |
 | `LYRIC_ALIGN_CONCURRENCY` | `1` | How many model-based lyric alignments may run at once, process-wide |
+| `LYRIC_ALLOWED_HOSTS` | empty | Extra host names (comma-separated) the server answers to. `localhost`, `127.0.0.1` and `::1` always work; add your machine's address if you open the app from another device |
 
 Stem separation and lyric alignment have independent slots, so with the default
 `LYRIC_JOB_CONCURRENCY=3` up to three songs are in progress at any moment and one

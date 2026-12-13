@@ -162,10 +162,10 @@ def _normalize_language(lang: Optional[str]) -> str:
 
 
 def _norm_word(w: str) -> str:
-    """Lowercase, strip accents and non-alphanumeric characters."""
-    w = unicodedata.normalize("NFKD", str(w or ""))
-    w = w.encode("ascii", "ignore").decode("ascii")
-    return re.sub(r"[^a-z0-9]", "", w.lower())
+    """Lowercase, strip accents and punctuation; keeps every script."""
+    w = unicodedata.normalize("NFKD", str(w or "").lower())
+    w = unicodedata.normalize("NFC", re.sub(r"[\u0300-\u036f]", "", w))
+    return "".join(ch for ch in w if unicodedata.category(ch)[0] in "LMN")
 
 
 def _needs_char_tokenization(lang: str) -> bool:

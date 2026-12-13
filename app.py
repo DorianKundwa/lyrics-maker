@@ -74,6 +74,23 @@ async def _lifespan(_app):
 app = FastAPI(title="Lyrics Video Maker", version="1.0.0", lifespan=_lifespan)
 
 
+_LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+def _allowed_host(header: str) -> bool:
+    """True for loopback names and anything listed in LYRIC_ALLOWED_HOSTS."""
+    try:
+        name = (urlparse(f"//{header}").hostname or "").lower()
+    except ValueError:
+        return False
+    extra = {
+        item.strip().lower()
+        for item in os.getenv("LYRIC_ALLOWED_HOSTS", "").split(",")
+        if item.strip()
+    }
+    return name in _LOCAL_HOSTS or name.endswith(".localhost") or name in extra
+
+
 @app.middleware("http")
 async def _reject_cross_site_writes(request: Request, call_next):
     """Block cross-site browser writes (CSRF).
@@ -81,7 +98,15 @@ async def _reject_cross_site_writes(request: Request, call_next):
     The server has no login by design, so without this any web page open in the
     browser could POST a multipart form here and queue renders. Requests with no
     Origin header (curl, scripts, the test client) are unaffected.
+
+    The Host header is checked too: with DNS rebinding a hostile page reaches
+    this server under its own name, where Origin and Host agree.
     """
+    if not _allowed_host(request.headers.get("host", "")):
+        return JSONResponse(
+            {"error": "Unknown host. Add it to LYRIC_ALLOWED_HOSTS to allow it."},
+            status_code=403,
+        )
     if request.method not in ("GET", "HEAD", "OPTIONS"):
         origin = request.headers.get("origin")
         if origin and urlparse(origin).netloc != request.headers.get("host", ""):
@@ -135,13 +160,18 @@ def _can_resume(job: dict) -> bool:
     return bool(job.get("params")) and not _missing_job_inputs(job)
 
 
+# Worker threads and the event loop both save; they share one temp file.
+_persist_lock = threading.RLock()
+
+
 def _persist_jobs() -> None:
     """Atomically write every job record, including failed/resumable ones."""
     try:
-        tmp = JOBS_STORE.with_suffix(".tmp")
-        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-            f.write(json.dumps(_jobs, indent=2, default=str))
-        tmp.replace(JOBS_STORE)
+        with _persist_lock:
+            tmp = JOBS_STORE.with_suffix(".tmp")
+            with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+                f.write(json.dumps(_jobs, indent=2, default=str))
+            tmp.replace(JOBS_STORE)
     except Exception:
         import traceback
         traceback.print_exc()
@@ -247,7 +277,7 @@ def _segments_from_timed(timed: Optional[list]) -> list:
             end = float(item["end"])
         except (KeyError, TypeError, ValueError):
             continue
-        segments.append({
+        segment = {
             "index":      index,
             "start":      round(start, 3),
             "end":        round(end, 3),
@@ -256,7 +286,10 @@ def _segments_from_timed(timed: Optional[list]) -> list:
             "words":      item.get("words") or [],
             "orig_start": round(start, 3),
             "orig_end":   round(end, 3),
-        })
+        }
+        if item.get("outro"):
+            segment["outro"] = True
+        segments.append(segment)
     return segments
 
 
@@ -1199,10 +1232,12 @@ def _prune_style_previews(now: Optional[float] = None) -> int:
 def _new_job_id(artist: str, title: str) -> str:
     """Unique per submission, so two jobs for the same song never share folders."""
     suffix = uuid.uuid4().hex[:8]
+    # "AC/DC" is a name, not a path. Short parts keep Windows paths usable.
+    artist, title = (re.sub(r"[\\/]", "_", value or "") for value in (artist, title))
     if artist and title:
-        return f"{_safe(artist, 'artist')}_{_safe(title, 'song')}_{suffix}"
+        return f"{_safe(artist, 'artist', 40)}_{_safe(title, 'song', 40)}_{suffix}"
     if artist or title:
-        return f"{_safe(artist or title, 'job')}_{suffix}"
+        return f"{_safe(artist or title, 'job', 60)}_{suffix}"
     return str(uuid.uuid4())
 
 
@@ -1242,26 +1277,38 @@ async def _store_job(
     job_dir.mkdir(parents=True, exist_ok=True)
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    taken: set[str] = set()
+
+    def unique(filename: Optional[str], fallback: str) -> Path:
+        # An outro named like the song used to overwrite it.
+        name = _safe(filename, fallback)
+        candidate, number = name, 1
+        while candidate.lower() in taken:
+            number += 1
+            candidate = f"{number}_{name}"
+        taken.add(candidate.lower())
+        return job_dir / candidate
+
     try:
         # Save uploads
-        audio_path  = await _save(audio,      job_dir / _safe(audio.filename,      "audio"))
+        audio_path  = await _save(audio, unique(audio.filename, "audio"))
         if background and background.filename:
-            bg_path = await _save(background, job_dir / _safe(background.filename, "background.jpg"))
+            bg_path = await _save(background, unique(background.filename, "background.jpg"))
         else:
             # Create solid color background
-            bg_path = job_dir / "background.jpg"
+            bg_path = unique("background.jpg", "background.jpg")
             from PIL import Image
             img = Image.new("RGB", (1920, 1080), bg_color)
             img.save(bg_path, "JPEG")
 
         outro_path  = None
         if outro and outro.filename:
-            outro_path = await _save(outro, job_dir / _safe(outro.filename, "outro"))
+            outro_path = await _save(outro, unique(outro.filename, "outro"))
 
         if lyrics and lyrics.filename:
-            lyrics_path = await _save(lyrics, job_dir / _safe(lyrics.filename, "lyrics.txt"))
+            lyrics_path = await _save(lyrics, unique(lyrics.filename, "lyrics.txt"))
         elif lyrics_text and lyrics_text.strip():
-            lyrics_path = job_dir / "lyrics.txt"
+            lyrics_path = unique("lyrics.txt", "lyrics.txt")
             with open(lyrics_path, "w", encoding="utf-8") as f:
                 f.write(lyrics_text)
         else:
@@ -1281,16 +1328,16 @@ async def _store_job(
         "out_dir": str(out_dir),
         "title": title,
         "artist": artist,
-        "font_name": font_name,
-        "font_size": font_size,
+        "font_name": _safe_preview_font(font_name),
+        "font_size": max(10, min(150, int(font_size))),
         "stem_engine": stem_engine,
         "stem_quality": stem_quality,
         "render_instrumental": bool(render_instrumental),
         "word_highlight": word_highlight,
         "language": language,
-        "active_color": active_color,
-        "upcoming_color": upcoming_color,
-        "sung_color": sung_color,
+        "active_color": _safe_preview_colour(active_color, "#FFFFFF"),
+        "upcoming_color": _safe_preview_colour(upcoming_color, "#FF0000"),
+        "sung_color": _safe_preview_colour(sung_color, "#FFFFFF"),
         "lyric_style": lyric_style,
         "style_options": style_options or {},
         "outro_text": outro_text or "Thanks for watching!",
@@ -1610,9 +1657,16 @@ async def _run_job(
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     gate = _get_gate()
+    attempt = _jobs.get(job_id, {}).get("attempts", 1)
     # Waiting here leaves the job "queued" in the panel, with its queue position.
     slot = await gate.acquire()
-    job = _jobs[job_id]
+    job = _jobs.get(job_id)
+    if job is None or job.get("attempts", 1) != attempt or (
+        job.get("status") == "error" and job.get("error_code") == "cancelled"
+    ):
+        # Removed while waiting (and perhaps resumed as a new task since).
+        await gate.release(slot)
+        return
     job.setdefault("attempts", 1)
     job["resumable"] = False
     job["slot"] = slot
@@ -1937,7 +1991,7 @@ def get_jobs():
     }
 
 @app.delete("/api/jobs/{job_id}")
-def cancel_job(job_id: str):
+async def cancel_job(job_id: str):
     job = _jobs.get(job_id)
     if job is None:
         return JSONResponse({"error": "Not found"}, status_code=404)
@@ -1945,6 +1999,20 @@ def cancel_job(job_id: str):
         return JSONResponse({"error": "Job already finished"}, status_code=409)
     # Stages check this flag between steps; a running ffmpeg/demucs call finishes first.
     job["cancel_requested"] = True
+    if job.get("status") == "queued":
+        # Nothing is running yet, so there is nothing to wait for.
+        now = time.time()
+        job.update(
+            status="error",
+            step="Cancelled",
+            error="Job was cancelled by the user.",
+            error_code="cancelled",
+            resumable=_can_resume(job),
+            finished_at=now,
+            last_update_at=now,
+        )
+        _persist_jobs()
+        return {"success": True, "status": "cancelled"}
     return {"success": True, "status": "cancelling"}
 
 
@@ -2177,23 +2245,29 @@ def get_youtube_file(job_id: str):
 
 # ─── Helpers ─────────────────────────────────────────────────────────────────
 
-def _safe(name: Optional[str], fallback: str) -> str:
+def _safe(name: Optional[str], fallback: str, limit: int = 80) -> str:
     if not name:
         return fallback
     # keep only the last part and sanitise
-    stem = Path(name).name
-    return re.sub(r"[^\w.\-]", "_", stem) or fallback
+    cleaned = re.sub(r"[^\w.\-]", "_", Path(name).name)
+    cleaned = re.sub(r"\.{2,}", ".", cleaned).lstrip(".")
+    if len(cleaned) > limit:
+        suffix = Path(cleaned).suffix[:16]
+        cleaned = cleaned[: limit - len(suffix)] + suffix
+    return cleaned or fallback
 
 
 # Job ids are used as file names in alignments/, so anything that could be a
 # path separator (or `..`) must never reach those endpoints. Windows decodes
 # %5C to a backslash inside a single path segment, so a slash check is not enough.
-_JOB_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$")
+# Letters and digits of any language, because song names end up in the id. With
+# no separator or colon possible, an id is always a single file name part.
+_JOB_ID_RE = re.compile(r"[\w.\-]{1,255}")
 
 
 def _valid_job_id(job_id: str) -> bool:
     """True when `job_id` is a plain id this app could have generated."""
-    return bool(_JOB_ID_RE.match(job_id or "")) and ".." not in job_id
+    return bool(_JOB_ID_RE.fullmatch(job_id or "")) and bool(job_id.strip("."))
 
 
 # ─── Lyric Editor Endpoints ───────────────────────────────────────────────────
@@ -2235,6 +2309,33 @@ def get_alignment_audio(job_id: str):
         }
         media_type = _audio_mime.get(audio_path.suffix.lower(), "audio/mpeg")
         return FileResponse(audio_path, media_type=media_type)
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+@app.get("/api/alignment_bg/{job_id}")
+def get_alignment_bg(job_id: str):
+    """The job's background as a still image, for the editor preview.
+
+    It comes from the editor's own copy, so the preview works without the
+    instrumental video and after the rendered outputs have been cleaned up.
+    """
+    if not _valid_job_id(job_id):
+        return JSONResponse({"error": "Invalid job id."}, status_code=400)
+    original = ALIGN_DIR / f"{job_id}_alignment.json"
+    if not original.exists():
+        return JSONResponse({"error": "Alignment not found"}, status_code=404)
+    try:
+        data = json.loads(original.read_text(encoding="utf-8"))
+        bg = Path(data.get("bg_path") or "")
+        if not bg.is_file():
+            return JSONResponse({"error": "Background not found"}, status_code=404)
+        if proc.is_video_file(bg):
+            frame = bg.with_name("bg_poster.jpg")
+            if not frame.is_file():
+                proc.extract_video_frame(bg, frame)
+            bg = frame
+        return FileResponse(bg)
     except Exception as e:
         return JSONResponse({"error": str(e)}, status_code=500)
 
@@ -2307,9 +2408,11 @@ async def patch_alignment(job_id: str, request: Request):
         base     = json.loads(source.read_text(encoding="utf-8"))
         base["segments"] = segments
         # Persist any color overrides sent from the editor
-        for key in ("active_color", "upcoming_color", "sung_color"):
+        for key, fallback in (("active_color", "#FFFFFF"),
+                              ("upcoming_color", "#FF0000"),
+                              ("sung_color", "#FFFFFF")):
             if key in body:
-                base[key] = body[key]
+                base[key] = _safe_preview_colour(body[key], base.get(key) or fallback)
         if "lyric_style" in body:
             style_id = str(body.get("lyric_style") or "classic")
             if style_id not in proc.STYLE_SPECS:
@@ -2350,7 +2453,17 @@ async def realign_job(job_id: str, request: Request):
             return JSONResponse({"error": "Source audio not found"}, status_code=404)
 
         segs_in = body.get("segments") or base.get("segments") or []
-        lines = [str(s.get("text") or "").strip() for s in segs_in if str(s.get("text") or "").strip()]
+        # The outro caption is not sung, so it keeps its place instead of being
+        # aligned. Only jobs with an outro store combined audio; that identifies
+        # the caption in alignments saved before it was flagged.
+        outro = [s for s in segs_in if s.get("outro")]
+        if (not outro and len(segs_in) > 1
+                and Path(audio_path).stem == "audio_combined"):
+            outro = [{**segs_in[-1], "outro": True}]
+            segs_in = segs_in[:-1]
+        sung = [s for s in segs_in
+                if not s.get("outro") and str(s.get("text") or "").strip()]
+        lines = [" ".join(str(s["text"]).split()) for s in sung]
         if not lines:
             return JSONResponse({"error": "No lyric text to align"}, status_code=400)
 
@@ -2390,6 +2503,19 @@ async def realign_job(job_id: str, request: Request):
             if isinstance(s.get("words"), list):
                 seg_obj["words"] = s["words"]
             new_segs.append(seg_obj)
+
+        # Positions the user dragged survive when the lines still match up.
+        if len(new_segs) == len(sung):
+            for new, old in zip(new_segs, sung):
+                new["x_offset"] = old.get("x_offset", 0)
+                new["y_offset"] = old.get("y_offset", 0)
+        if outro:
+            outro_start = min(float(s["start"]) for s in outro)
+            for new in new_segs:
+                if new["start"] < outro_start < new["end"]:
+                    new["end"] = outro_start
+            for item in outro:
+                new_segs.append({**item, "index": len(new_segs)})
 
         base["segments"] = new_segs
         corrected.write_text(json.dumps(base, ensure_ascii=False, indent=2), encoding="utf-8")

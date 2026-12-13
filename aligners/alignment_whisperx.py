@@ -125,8 +125,12 @@ def _detect_language_from_text(text: str) -> Optional[str]:
 # ---------------------------------------------------------------------------
 
 def _norm_word(w: str) -> str:
-    w = unicodedata.normalize("NFKD", w).encode("ascii", "ignore").decode("ascii")
-    return re.sub(r"[^a-z0-9]", "", w.lower())
+    """Lowercase letters and digits of any script, without accents."""
+    w = unicodedata.normalize("NFKD", str(w or "").lower())
+    # Only the general accent block is dropped; vowel signs in other scripts
+    # (and Japanese voicing marks) change the word and stay.
+    w = unicodedata.normalize("NFC", re.sub(r"[\u0300-\u036f]", "", w))
+    return "".join(ch for ch in w if unicodedata.category(ch)[0] in "LMN")
 
 
 _CJK_LANGS = {"zh", "ja", "ko", "th"}

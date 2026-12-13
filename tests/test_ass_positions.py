@@ -34,7 +34,7 @@ def _text_lines(ass):
 
 
 def _karaoke_times(line):
-    """\k and \kf centisecond durations, in order."""
+    r"""\k and \kf centisecond durations, in order."""
     return [int(value) for value in re.findall(r"\\kf?(\d+)", line)]
 
 

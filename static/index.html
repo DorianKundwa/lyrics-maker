@@ -2023,6 +2023,17 @@ function updateAudioPreview(inputId, wrapId, audioId) {
   }
 }
 
+function fileMatchesAccept(file, accept) {
+  const rules = (accept || '').split(',').map(r => r.trim().toLowerCase()).filter(Boolean);
+  if (!rules.length) return true;
+  const name = file.name.toLowerCase();
+  const type = (file.type || '').toLowerCase();
+  return rules.some(rule =>
+    rule.startsWith('.') ? name.endsWith(rule)
+    : rule.endsWith('/*') ? type.startsWith(rule.slice(0, -1))
+    : type === rule);
+}
+
 // Every drop zone now feeds the single-song form.
 document.querySelectorAll('.drop-zone').forEach(zone => {
   const input = zone.querySelector('input[type="file"]');
@@ -2044,6 +2055,11 @@ document.querySelectorAll('.drop-zone').forEach(zone => {
     e.preventDefault();
     zone.classList.remove('dragover');
     if (e.dataTransfer.files.length && input) {
+      // Dropping skips the file dialog's filter, so apply it here.
+      if (!fileMatchesAccept(e.dataTransfer.files[0], input.accept)) {
+        if (fnEl) fnEl.textContent = 'That file type does not fit here';
+        return;
+      }
       const dt = new DataTransfer();
       dt.items.add(e.dataTransfer.files[0]);
       input.files = dt.files;
