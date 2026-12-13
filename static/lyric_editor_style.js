@@ -32,7 +32,9 @@
 
   function choose(style) {
     active = style;
-    values = window.LF_STYLE_TUNE.defaults(style);
+    const effects = Object.fromEntries(
+      Object.entries(values).filter(([key]) => key.startsWith('effect')));
+    values = { ...window.LF_STYLE_TUNE.defaults(style), ...effects };
     select.value = style.id;
     renderTune();
     syncLE();

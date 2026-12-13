@@ -17,6 +17,8 @@ from pathlib import Path
 
 from PIL import ImageFont
 
+import video_effects
+
 if sys.platform == "win32":
     FONT_BOLD = "C:/Windows/Fonts/arialbd.ttf"
     FONT_REGULAR = "C:/Windows/Fonts/arial.ttf"
@@ -234,6 +236,9 @@ def _select(key, label, default, choices, group="Style"):
 
 def _shared_options(style: "LyricStyle") -> list[OptionSpec]:
     return [
+        _select("effect", "Animation", "none", video_effects.CHOICES, group="Effects"),
+        _slider("effect_amount", "Amount", 50, 10, 100, 5, "%", group="Effects"),
+        _slider("effect_speed", "Speed", 100, 50, 200, 10, "%", group="Effects"),
         _slider("outline", "Outline", style.outline, 0, 20, 0.5, "px"),
         _slider("shadow", "Shadow", style.shadow, 0, 20, 0.5, "px"),
         _slider("tracking", "Letter spacing", style.tracking, 0, 8, 1, "px"),
@@ -1217,7 +1222,11 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 _shift_position_tags(entry, dx, dy) for entry in text_events[first_event:]
             ]
 
-    return "\n".join([header, *decor_events, *text_events])
+    # First in the file, so letterbox bars, scrims and lyrics are drawn over it.
+    effects = video_effects.effect_events(
+        str(opts["effect"]), song_end, opts["effect_amount"], opts["effect_speed"]
+    )
+    return "\n".join([header, *effects, *decor_events, *text_events])
 
 
 def _pos(x: float, y: float) -> str:

@@ -194,3 +194,59 @@ def test_editor_keeps_word_timings_through_edits():
     )
 
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def _realign(tmp_path, monkeypatch, fragments, engine_name=None):
+    import aligners
+
+    audio = tmp_path / "audio.wav"
+    audio.write_bytes(b"x")
+    segments = [{"start": 1.0, "end": 2.0, "text": "one two", "y_offset": 40}]
+    (tmp_path / "j_alignment.json").write_text(
+        json.dumps({"audio_path": str(audio), "segments": segments}), encoding="utf-8"
+    )
+    monkeypatch.setattr(app, "ALIGN_DIR", tmp_path)
+
+    def fake(name, audio_path, lyrics_path, output_json, language):
+        data = {"fragments": fragments}
+        if engine_name:
+            data["engine"] = engine_name
+        Path(output_json).write_text(json.dumps(data), encoding="utf-8")
+        return output_json
+
+    monkeypatch.setattr(aligners, "_run_engine", fake)
+    return client.post("/api/realign/j", json={"engine": "forced", "segments": segments})
+
+
+def test_realign_returns_the_engines_lines(tmp_path, monkeypatch):
+    reply = _realign(tmp_path, monkeypatch, [
+        {"begin": "1.500", "end": "2.500", "lines": ["one two"],
+         "words": [{"text": "one", "start": 1.5, "end": 2.0},
+                   {"text": "two", "start": 2.0, "end": 2.5}]},
+    ], "mms_forced_align")
+
+    (segment,) = reply.json()["segments"]
+    assert (segment["start"], segment["end"], segment["text"]) == (1.5, 2.5, "one two")
+    assert segment["y_offset"] == 40 and len(segment["words"]) == 2
+
+
+@pytest.mark.parametrize("fragments,engine", [
+    ([], None),
+    ([{"begin": "0.0", "end": "9.0", "lines": ["one two"], "words": []}], "heuristic"),
+])
+def test_realign_never_replaces_lines_with_nothing_or_guesses(tmp_path, monkeypatch, fragments, engine):
+    reply = _realign(tmp_path, monkeypatch, fragments, engine)
+
+    assert reply.status_code == 500
+    assert not (tmp_path / "j_alignment_corrected.json").exists()
+
+
+def test_whisperx_marks_unheard_lines_for_repair():
+    from aligners.alignment_whisperx import _map_asr_words_to_lyrics, _needs_mms_repair
+
+    asr = [{"word": "hello", "start": 1.0, "end": 1.4},
+           {"word": "there", "start": 1.5, "end": 1.9}]
+    heard, unheard = _map_asr_words_to_lyrics(asr, ["hello there", "completely different"], 30.0)
+
+    assert not _needs_mms_repair(heard)
+    assert _needs_mms_repair(unheard)

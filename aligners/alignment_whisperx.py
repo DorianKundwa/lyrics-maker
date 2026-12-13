@@ -101,7 +101,8 @@ def _detect_language_from_text(text: str) -> Optional[str]:
     if not text or not text.strip():
         return None
     try:
-        from langdetect import detect  # type: ignore
+        from langdetect import DetectorFactory, detect  # type: ignore
+        DetectorFactory.seed = 0   # otherwise short texts vary between runs
         return detect(text.strip())
     except Exception:
         pass
@@ -682,6 +683,9 @@ def _map_asr_words_to_lyrics(
         fragments.append({
             "begin": f"{f_begin:.3f}",
             "end":   f"{f_end:.3f}",
+            # What _needs_mms_repair looks at: how much of the line was heard.
+            "match_ratio": round(sum(mf) / len(mf), 3),
+            "interpolated": not any(mf),
             "lines": [line],
             "words": [
                 {"text": w["text"], "start": round(w["start"], 3), "end": round(w["end"], 3)}
@@ -776,7 +780,7 @@ def _heuristic_align(
         })
 
     with open(output_json, "w", encoding="utf-8") as f:
-        json.dump({"fragments": fragments}, f, indent=2, ensure_ascii=False)
+        json.dump({"fragments": fragments, "engine": "heuristic"}, f, indent=2, ensure_ascii=False)
     return output_json
 
 
@@ -806,6 +810,13 @@ def align(
 
     with open(lyrics_path, "r", encoding="utf-8") as f:
         lyric_lines = [ln.strip() for ln in f if ln.strip()]
+
+    if not lang:
+        # The lyrics say what language is sung far more reliably than a model
+        # listening to an instrumental intro.
+        lang = _normalize_language(_detect_language_from_text(" ".join(lyric_lines)))
+        if lang:
+            print(f"[whisperx] Language from lyrics: {lang}")
 
     # _lang_for_tokenize will be updated to the detected language after transcription
     _lang_for_tokenize = lang or "en"
@@ -956,6 +967,8 @@ def align(
         print("[whisperx] Mapping to user lyrics (global DP + matched-anchor bounds)...")
         fragments = _map_asr_words_to_lyrics(asr_words, lyric_lines, audio_duration, lang=detected_lang)
         fragments = _repair_with_mms_fa(fragments, wav_path, audio_duration)
+        # A repaired line is placed on its own, so restore the order.
+        _enforce_global_monotonicity(fragments, audio_duration)
 
         with open(output_json, "w", encoding="utf-8") as f:
             json.dump({"fragments": fragments}, f, indent=2, ensure_ascii=False)

@@ -310,6 +310,7 @@ def _save_alignment_for_editor(
     lyric_style: str = "classic",
     style_options: Optional[dict] = None,
     timed: Optional[list] = None,
+    vocals_path=None,
 ) -> None:
     """
     Called after a successful render (before cleanup).
@@ -349,6 +350,19 @@ def _save_alignment_for_editor(
     bg_dest = align_job_dir / f"bg{Path(str(bg_path)).suffix}"
     shutil.copy2(str(bg_path), str(bg_dest))
 
+    vocals_dest = None
+    if vocals_path and Path(vocals_path) != Path(audio_path) and Path(vocals_path).exists():
+        # 16 kHz mono FLAC is what the aligners listen to, at about 1 MB a minute.
+        candidate = align_job_dir / "vocals.flac"
+        try:
+            proc._run_render(
+                ["ffmpeg", "-y", "-i", str(vocals_path), "-ac", "1", "-ar", "16000", str(candidate)],
+                "Vocal stem copy",
+            )
+            vocals_dest = candidate
+        except Exception as exc:
+            print(f"Could not keep the vocal stem for re-alignment: {exc}")
+
     alignment = {
         "job_id":         job_id,
         "segments":       segments,
@@ -363,6 +377,7 @@ def _save_alignment_for_editor(
         "lyric_style":    lyric_style,
         "style_options":  style_options or {},
         "audio_path":     str(audio_dest),
+        "vocals_path":    str(vocals_dest) if vocals_dest else "",
         "bg_path":        str(bg_dest),
         "out_dir":        str(out_dir),
         "title":          title,
@@ -1434,7 +1449,7 @@ async def start_process(
     stem_quality: str = Form("standard"),
     render_instrumental: bool = Form(True),
     word_highlight: bool = Form(True),
-    language:    str = Form("en"),
+    language:    str = Form(""),
     active_color:   str = Form("#FFFFFF"),
     upcoming_color: str = Form("#FF0000"),
     sung_color:     str = Form("#FFFFFF"),
@@ -1490,7 +1505,7 @@ async def start_batch(
     stem_quality: str = Form("standard"),
     render_instrumental: bool = Form(True),
     word_highlight: bool = Form(True),
-    language: str = Form("en"),
+    language: str = Form(""),
     active_color: str = Form("#FFFFFF"),
     upcoming_color: str = Form("#FF0000"),
     sung_color: str = Form("#FFFFFF"),
@@ -1765,12 +1780,16 @@ async def _run_job(
             except OSError:
                 pass
         _set(job_id, step="Rendering lyrics video…", progress=65)
+        lyric_warnings: list = []
         timed = await run(
             proc.generate_lyrics_video,
             bg_path, audio_path, vocals_path, lyrics_path, lv_path, outro_path, title, artist, font_name, font_size, word_highlight, language,
             active_color, upcoming_color, sung_color, lyric_style, outro_text,
             style_options=style_options or {},
+            warnings=lyric_warnings,
         )
+        if lyric_warnings:
+            job.setdefault("warnings", []).extend(lyric_warnings)
 
         # A cancel that arrived during the last stage must win over "complete".
         check_cancelled()
@@ -1807,6 +1826,7 @@ async def _run_job(
                 active_color, upcoming_color, sung_color, lyric_style,
                 style_options=style_options or {},
                 timed=timed,
+                vocals_path=vocals_path,
             )
             _save_jobs_store()
         except Exception as exc:
@@ -2472,37 +2492,48 @@ async def realign_job(job_id: str, request: Request):
         lyrics_file = job_dir / "realign_lyrics.txt"
         out_json = job_dir / "realign_out.json"
         lyrics_file.write_text("\n".join(lines), encoding="utf-8")
-        language = base.get("language") or "en"
+        language = base.get("language") or None
+        # The isolated voice is far easier to align than the full mix.
+        vocals = str(base.get("vocals_path") or "")
+        align_source = vocals if vocals and Path(vocals).exists() else audio_path
 
         def _do_align():
             import aligners
+            out_json.unlink(missing_ok=True)
             with aligners.align_stage():
                 if engine == "auto":
-                    return aligners._align_cascade(audio_path, str(lyrics_file), str(out_json), language)
+                    return aligners._align_cascade(align_source, str(lyrics_file), str(out_json), language)
                 if engine == "aeneas":
                     from aligners.alignment_aeneas import align as aeneas_align
-                    return aeneas_align(audio_path, str(lyrics_file), str(out_json), language=None)
-                return aligners._run_engine(engine, audio_path, str(lyrics_file), str(out_json), language)
+                    return aeneas_align(align_source, str(lyrics_file), str(out_json), language=None)
+                return aligners._run_engine(engine, align_source, str(lyrics_file), str(out_json), language)
 
         res_path = await asyncio.to_thread(_do_align)
         if not res_path or not Path(res_path).exists():
             return JSONResponse({"error": f"{engine} alignment produced no output"}, status_code=500)
 
-        raw = json.loads(Path(res_path).read_text(encoding="utf-8"))
-        raw_segs = raw if isinstance(raw, list) else raw.get("segments", [])
+        from aligners import parse_alignment_json
+        timed = parse_alignment_json(str(res_path))
+        if not timed:
+            # Never replace good lines with nothing.
+            return JSONResponse({"error": f"{engine} alignment returned no lines; nothing was changed."},
+                                status_code=500)
+        used = proc.alignment_engine(res_path)
+        if used == "heuristic":
+            return JSONResponse({"error": "No alignment model could run, so your timings were kept."},
+                                status_code=500)
+        timed = await asyncio.to_thread(proc.correct_late_start, timed, align_source, used)
         new_segs = []
-        for idx, s in enumerate(raw_segs):
-            seg_obj = {
+        for idx, s in enumerate(timed):
+            new_segs.append({
                 "index": idx,
-                "start": round(float(s.get("start", 0.0)), 3),
-                "end": round(float(s.get("end", 0.0)), 3),
+                "start": round(float(s["start"]), 3),
+                "end": round(float(s["end"]), 3),
                 "text": str(s.get("text", "")).strip(),
+                "words": s.get("words") or [],
                 "x_offset": 0,
                 "y_offset": 0,
-            }
-            if isinstance(s.get("words"), list):
-                seg_obj["words"] = s["words"]
-            new_segs.append(seg_obj)
+            })
 
         # Positions the user dragged survive when the lines still match up.
         if len(new_segs) == len(sung):

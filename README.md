@@ -461,6 +461,17 @@ several minutes for WhisperX. Details in
 
 ---
 
+## Animations
+
+Pick an **Animation** in a style's fine-tune panel (Effects): snow, rain,
+floating particles, bokeh lights, fireflies, twinkling stars, confetti,
+bubbles, rising embers, hearts or blossom petals. **Amount** and **Speed**
+adjust it. Effects are drawn behind the lyrics in the lyrics video (not the
+instrumental video). The style preview shows them; in the Lyric Editor they
+appear after **Re-render**.
+
+---
+
 ## Tips
 
 - For long songs (4+ minutes) rendering takes 2–5 minutes. This is normal — FFmpeg is encoding 1080p video.

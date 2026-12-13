@@ -171,6 +171,7 @@
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      if (!data.segments?.length) throw new Error('no lines came back; nothing was changed');
       LE.pushUndo();
       LE.segments = data.segments || [];
       LE.selectedIndex = LE.segments.length ? 0 : -1;
@@ -256,8 +257,15 @@
 
     } catch (err) {
       console.warn('[LE] Could not load alignment:', err);
-      const panel = document.getElementById('editorPanel');
-      if (panel) panel.style.display = 'none';
+      ['leSave', 'leRerender', 'leReset', 'leRealign', 'leAddSeg', 'leSplitSeg',
+       'leMergeSeg', 'leDelSeg', 'leShiftBack', 'leShiftFwd']
+        .forEach(id => { const b = document.getElementById(id); if (b) b.disabled = true; });
+      const table = document.getElementById('leTable');
+      if (table) {
+        table.innerHTML = '<p class="le-empty">No lyrics to edit for this song yet. '
+          + 'If it is still rendering, reload this page when it finishes. '
+          + '<a href="/" style="color:inherit">Back to all songs</a></p>';
+      }
     }
   }
 

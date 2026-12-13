@@ -330,6 +330,35 @@ def _anchor_to_vocal_onset(
     return shifted
 
 
+def alignment_engine(json_path: str | Path) -> str:
+    """Which engine wrote an alignment file ("" when it does not say)."""
+    try:
+        with open(json_path, "r", encoding="utf-8") as fh:
+            return str(json.load(fh).get("engine", ""))
+    except Exception:
+        return ""
+
+
+def correct_late_start(timed: list[dict], audio_path: str | Path, engine: str) -> list[dict]:
+    """Onset anchoring for transcribe-then-match results.
+
+    The forced aligner places every word on the audio itself, so the correction
+    is only for engines that can start the first line too late.
+    """
+    if engine in ("mms_forced_align", "forced_whisper_combo"):
+        return timed
+    try:
+        from aligners.audio_utils import detect_first_vocal_onset
+
+        vocal_onset = detect_first_vocal_onset(str(audio_path))
+        if vocal_onset is not None:
+            print(f"First vocal onset on the vocal stem: {vocal_onset:.2f}s")
+            return _anchor_to_vocal_onset(timed, vocal_onset)
+    except Exception as onset_err:
+        print(f"Vocal onset anchoring skipped: {onset_err}")
+    return timed
+
+
 def assign_timestamps(
     lyrics: list[tuple],
     total_duration: float,
@@ -642,6 +671,7 @@ def generate_lyrics_video(
     lyric_style: str = "classic",
     outro_text: str = "Thanks for watching!",
     style_options: dict | None = None,
+    warnings: list | None = None,
 ) -> None:
     """Background image + synced lyrics subtitles + audio."""
     work_dir = Path(output_path).parent
@@ -684,28 +714,19 @@ def generate_lyrics_video(
                     seg["text"] = clean_text
                     timed.append(seg)
             timed = timed or timed_raw
-            # The forced aligner places every word on the audio itself, so the
-            # onset-anchoring correction is only for the transcribe-then-match
-            # fallbacks, which can start the first line too late.
-            engine = ""
-            try:
-                with open(align_json, "r", encoding="utf-8") as fh:
-                    engine = str(json.load(fh).get("engine", ""))
-            except Exception:
-                pass
-            if engine in ("mms_forced_align", "forced_whisper_combo"):
-                print("Forced alignment used; onset anchoring not needed.")
-            else:
-                try:
-                    from aligners.audio_utils import detect_first_vocal_onset
-                    vocal_onset = detect_first_vocal_onset(str(vocals_path))
-                    if vocal_onset is not None:
-                        print(f"First vocal onset on the vocal stem: {vocal_onset:.2f}s")
-                        timed = _anchor_to_vocal_onset(timed, vocal_onset)
-                except Exception as onset_err:
-                    print(f"Vocal onset anchoring skipped: {onset_err}")
+            engine = alignment_engine(align_json)
+            if engine == "heuristic" and warnings is not None:
+                warnings.append(
+                    "No alignment model could run, so the lyric timing is only an estimate. "
+                    "Check it in the Lyric Editor."
+                )
+            timed = correct_late_start(timed, vocals_path, engine)
         except Exception as e:
             print(f"Alignment engine failed: {e}. Falling back to even spacing.")
+            if warnings is not None:
+                warnings.append(
+                    f"Lyric alignment failed, so lines are evenly spaced, not synced ({e})."
+                )
             timed = assign_timestamps(parsed, main_dur)
     else:
         timed = assign_timestamps(timed_parsed, main_dur)
@@ -820,6 +841,7 @@ def render_style_preview(
     out_path.parent.mkdir(parents=True, exist_ok=True)
     ass_content = generate_ass(
         preview_segments(),
+        total_duration=_PREVIEW_SECONDS,
         font_name=font_name,
         font_size=font_size,
         word_highlight=word_highlight,
