@@ -50,11 +50,10 @@ pip install -r requirements.txt
 ```
 
 The alignment and stem dependencies are large: torch/torchaudio plus model
-weights on first use. WhisperX (the default) downloads the Whisper `small`
-model plus a language-specific alignment model; Demucs is ~1.3 GB. The ~1.2 GB
-MMS_FA checkpoint is only downloaded if you switch to the `combo` or `forced`
-engine. Without these, the app falls back to Aeneas timing and FFmpeg phase
-cancellation.
+weights on first use. The default `combo` aligner downloads the ~1.2 GB MMS_FA
+checkpoint; WhisperX, if you switch to it, downloads the Whisper `small` model
+plus a language-specific alignment model; Demucs is ~1.3 GB. Without these, the
+app falls back to Aeneas timing and FFmpeg phase cancellation.
 
 ### Optional: lyrics provider token
 
@@ -324,32 +323,28 @@ knowing when queueing a long song.
 
 When the lyrics carry no timestamps, the engines are tried in this order:
 
-1. **WhisperX (default)** — transcribes the isolated vocal with Whisper, then
-   matches the transcript words to your lyrics. Because the timings come from
-   what is actually sung, a track that opens slowly and then switches to fast
-   rap does not drag every later line out of sync. Uses the `small` Whisper
-   model plus a language-specific alignment model on first use, and takes
-   several minutes per song on CPU.
-2. **Forced + Whisper repair (`combo`)** — set `LYRIC_ALIGN_ENGINE=combo` to
-   place every *known* lyric word on the vocal with MMS_FA (no transcription in
-   the loop), then re-check only the lines MMS_FA flags with a short
-   faster-whisper window. Fast and accurate on steady-tempo songs, but the
-   monotonic CTC pass can drift when the tempo changes abruptly. Downloads a
-   ~1.2 GB MMS_FA checkpoint; needs torchaudio 2.6–2.8
-   (`torchaudio.functional.forced_align` was removed in 2.9).
-3. **MMS_FA only** — set `LYRIC_ALIGN_ENGINE=forced` to skip the repair pass.
+1. **Forced + Whisper repair (`combo`, default)** — places every *known* lyric
+   word on the isolated vocal with MMS_FA (no transcription in the loop), then
+   re-checks only the lines MMS_FA flags with a short faster-whisper window.
+   Downloads a ~1.2 GB MMS_FA checkpoint on first use and needs torchaudio
+   2.6–2.8 (`torchaudio.functional.forced_align` was removed in 2.9).
+2. **MMS_FA only** — set `LYRIC_ALIGN_ENGINE=forced` to skip the repair pass.
+3. **WhisperX** — set `LYRIC_ALIGN_ENGINE=whisperx`. It transcribes the vocal
+   with Whisper, then matches the transcript words to your lyrics. Worth trying
+   when the timing drifts, for example where the lyrics leave out a sung verse or
+   chorus.
 4. **Aeneas / heuristic** — last-resort fallbacks.
 
 If the selected engine fails, the others are tried in turn, so a missing model
 or a failed transcription does not leave you without timed lyrics.
 
-**Vocal Language** on the form defaults to English. Choose Auto-detect (or the
-song's own language) for non-English lyrics. The hint is passed to WhisperX and
-to the combo repair pass; plain MMS_FA forced alignment ignores it.
+**Vocal Language** on the form defaults to Auto-detect, which reads the language
+from your lyrics. Pick one only if it guesses wrong. The hint is passed to
+WhisperX and to the combo repair pass; plain MMS_FA forced alignment ignores it.
 
 | Variable | Default | Effect |
 |---|---|---|
-| `LYRIC_ALIGN_ENGINE` | `whisperx` | `whisperx` (default), `combo` (forced + repair), `forced`, or `auto` |
+| `LYRIC_ALIGN_ENGINE` | `combo` | `combo` (default: forced + repair), `forced`, `whisperx`, or `auto` |
 | `LYRIC_WHISPER_MODEL` | `small` | faster-whisper model used by the combo repair pass |
 | `LYRIC_JOB_CONCURRENCY` | `3` | Default for how many songs may render at once (1–4). The Slots control in the Concurrent jobs panel changes it while running and is saved |
 | `LYRIC_STEM_CONCURRENCY` | `1` | How many Demucs stem separations may run at once, process-wide |
@@ -426,27 +421,19 @@ stems (`--stems demucs-hq` for high quality, `--stems none` for the full mix).
 existing environments keep working. FFmpeg's encoder threads are divided by
 `LYRIC_JOB_CONCURRENCY` so three concurrent renders do not fight over the cores.
 
-The benchmark below was measured before WhisperX became the default. Forced
-alignment and combo still score higher on that five-track set, so
-`LYRIC_ALIGN_ENGINE=forced` or `combo` is worth trying for steady-tempo material.
-WhisperX is the default because its transcript-driven timings do not depend on
-the monotonic CTC assumption that drifts on a slow intro that turns into fast
-rap — the case this switch is for.
+Share of word onsets within ±0.3 s of the JamendoLyrics reference, on the app's
+Demucs vocal stem, with words paired by their text:
 
-Measured on five Spanish songs from JamendoLyrics with word-level reference timings,
-the forced aligner places **93.7%** of word onsets within ±0.3 s (mean error 0.06–0.22 s
-on four of the five tracks) against **30.8%** for WhisperX at the time. WhisperX's
-bundled Pyannote VAD was returning no speech on this machine; with Silero VAD it now
-re-scores Baila at **44.7%** (MAE 3.86 s) instead of 3.5%, still below forced on that
-mix. The app aligns the Demucs vocal stem, where both engines do better. The one
-weak forced track still beats the old path (76.3% vs 3.3%); its stalled lines are
-marked `suspicious` in the alignment JSON with a reason. On the same five mix tracks
-the combo engine
-measures **94.3%** (MAE 0.72 s) against 93.7% for forced alone, by repairing three
-Caralibro lines (76.3% → 80.6%); the other four tracks have no flagged lines and
-cost no speech recognition. On the app's Demucs vocal stem, Caralibro scores
-**99.5%** (MAE 0.053 s), so the weak mix number is mostly a mix-audio artifact.
-A rejected repair always leaves the forced timing in place.
+| English song | Combo | WhisperX |
+|---|---|---|
+| JASON MILLER – Crowd Pleaser (hip-hop) | 96.5% | 87.5% |
+| Wordsmith – The Statement (hip-hop) | 98.6% | 89.3% |
+| HILA – Give Me the Same (pop) | 92.9% | 81.3% |
+| Avercage – Embers (rock) | 52.4% | 19.4% |
+| Tom Orlando – The One (R&B) | 86.7% | 61.8% |
+
+On five Spanish songs Combo placed about 93% and WhisperX about 76%. Neither is
+dependable on every song: check the timing in the Lyric Editor before publishing.
 
 Re-run the measurement:
 
