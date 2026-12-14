@@ -139,6 +139,11 @@
             dl.href = data.download_url;
             dl.style.display = 'inline-flex';
           }
+          const repost = document.getElementById('leRepost');
+          if (repost) {
+            repost.dataset.repost = LE.jobId;
+            repost.style.display = 'inline-flex';
+          }
           const btn = document.getElementById('leRerender');
           if (btn) btn.disabled = false;
           return;

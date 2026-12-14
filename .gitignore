@@ -16,6 +16,7 @@ test_out/
 .freebuff/
 data/jamendo/
 previews/
+repostflow_outbox/
 data/style_presets.json
 
 main_version/

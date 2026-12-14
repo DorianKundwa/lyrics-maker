@@ -472,6 +472,19 @@ appear after **Re-render**.
 
 ---
 
+## Publishing with RepostFlow
+
+**Send to RepostFlow** (on a finished song, and in the Lyric Editor after a
+re-render) copies the newest lyrics video, its thumbnail and a small details
+file into `repostflow_outbox/`. Set `LYRIC_REPOSTFLOW_DIR` to use another
+folder.
+
+In RepostFlow, add that folder once under **Settings → Watched Folders**, and do
+not use it as the source of an automation rule. Each video then appears in the
+library; choose it under **Publish**. Nothing is uploaded until you publish.
+
+---
+
 ## Tips
 
 - For long songs (4+ minutes) rendering takes 2–5 minutes. This is normal — FFmpeg is encoding 1080p video.

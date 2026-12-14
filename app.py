@@ -27,6 +27,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 import processor as proc
+import repost_export
 import lyrics_fetcher as lf
 import youtube_downloader as yt
 from dotenv import load_dotenv
@@ -2126,6 +2127,41 @@ def download(job_id: str, file_key: str):
     }
     media = _mime_map.get(path.suffix.lower(), "application/octet-stream")
     return FileResponse(path, media_type=media, filename=path.name)
+
+
+@app.post("/api/repostflow/{job_id}")
+def send_to_repostflow(job_id: str):
+    """Copy the newest lyrics video, with its details, into RepostFlow's folder."""
+    if not _valid_job_id(job_id) or job_id not in _jobs or _jobs[job_id].get("status") != "complete":
+        return JSONResponse({"error": "Job not found or not complete."}, status_code=404)
+    job = _jobs[job_id]
+    files = job.get("files") or {}
+
+    renders = [files.get("lyrics_video")]
+    # A re-render or restyle replaces the original; never send a half-written one.
+    for suffix, name in (("rr", "lyrics_video_corrected.mp4"), ("rs", "lyrics_video_restyled.mp4")):
+        state = (_rerender_jobs.get(f"{job_id}_{suffix}") or {}).get("status")
+        if state in ("queued", "running"):
+            return JSONResponse(
+                {"error": "A new render is still running. Send it when it finishes."},
+                status_code=409,
+            )
+        if state != "error":
+            renders.append(str(OUTPUT_DIR / job_id / name))
+    renders = [Path(p) for p in renders if p and Path(p).is_file()]
+    if not renders:
+        return JSONResponse({"error": "Output expired. Run the job again."}, status_code=410)
+
+    thumbnail = files.get("thumbnail")
+    try:
+        return repost_export.export(
+            max(renders, key=lambda p: p.stat().st_mtime),
+            Path(thumbnail) if thumbnail else None,
+            job.get("title") or "", job.get("artist") or "", job_id,
+        )
+    except OSError as exc:
+        print(f"[repostflow] export failed: {exc}")
+        return JSONResponse({"error": "Could not copy the video to the folder."}, status_code=500)
 
 
 @app.get("/api/jobs/{job_id}/download-all")

@@ -2011,6 +2011,7 @@
 </div>
 
 <script src="/static/style_tune.js"></script>
+<script src="/static/repost.js"></script>
 <script>
 // ── Drop-zone interactivity ────────────────────────────────────────────────
 function updateAudioPreview(inputId, wrapId, audioId) {
@@ -3252,6 +3253,17 @@ function showResults(jobId, fileKeys) {
         </a>
       </div>`;
   }).join('');
+
+  if (fileKeys.includes('lyrics_video')) {
+    resultsGrid.innerHTML += `
+      <div class="result-card" style="height: 100%; display: flex; flex-direction: column; justify-content: center; align-items: center;">
+        <div class="result-icon">📤</div>
+        <div class="result-name">RepostFlow</div>
+        <div class="result-meta">Publish to your YouTube channels</div>
+        <button type="button" class="btn-dl" data-repost="${jobId}" style="margin-top: auto;">Send to RepostFlow</button>
+        <div class="result-meta" role="status"></div>
+      </div>`;
+  }
 
   // Add the Edit button card
   resultsGrid.innerHTML += `
