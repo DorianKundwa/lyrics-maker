@@ -1858,6 +1858,10 @@
         <input type="checkbox" id="render_instrumental" name="render_instrumental" checked>
         <label for="render_instrumental">Render instrumental video <span style="opacity:.6; font-weight:400;">(background image + clean instrumental)</span></label>
       </div>
+      <div class="field-group field-group--wide">
+        <input type="checkbox" id="use_colab" name="use_colab" value="true">
+        <label for="use_colab">Use a free Colab GPU when online <span style="opacity:.6; font-weight:400;">(uploads the song and lyrics to Google; falls back to this computer)</span></label>
+      </div>
     </div>
 
     <!-- Step 5: Lyrics Style -->
@@ -3068,6 +3072,11 @@ function syncStemQualityState() {
 }
 stemEngineSelect.addEventListener('change', syncStemQualityState);
 syncStemQualityState();
+
+// Off until chosen, then remembered on this computer.
+const useColabBox = document.getElementById('use_colab');
+useColabBox.checked = localStorage.getItem('useColab') === '1';
+useColabBox.addEventListener('change', () => localStorage.setItem('useColab', useColabBox.checked ? '1' : '0'));
 
 form.addEventListener('submit', async e => {
   e.preventDefault();

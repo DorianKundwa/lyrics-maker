@@ -448,6 +448,42 @@ several minutes for WhisperX. Details in
 
 ---
 
+## Colab GPU (optional)
+
+Tick **Use a free Colab GPU when online** on the upload form to separate the
+vocals and align the lyrics on a Google Colab T4 instead of this computer. Video
+rendering stays local. If there is no internet, no GPU, no sign-in or anything
+else goes wrong, the song is processed here as usual and the job shows why.
+
+**Each song sent this way is uploaded to your Google account's Colab VM.** Free
+GPUs are limited and not guaranteed, and Google's Colab terms for automated use
+on the free tier are not clear: read them before relying on it.
+
+Setup, once. Google's Colab CLI runs on Linux and macOS only, so Windows needs
+WSL (`wsl --install -d Ubuntu`, then open it and create your user):
+
+```bash
+sudo apt-get update && sudo apt-get install -y pipx
+pipx install google-colab-cli
+pipx inject google-colab-cli keyrings.alt   # remembers the sign-in
+~/.local/bin/colab usage                    # opens the Google sign-in
+```
+
+`keyrings.alt` stores the sign-in token **unencrypted** in
+`~/.local/share/python_keyring/`, and the sign-in covers your Google Cloud
+resources, not only Colab. `colab logout` deletes it.
+
+| Variable | Default | Effect |
+|---|---|---|
+| `LYRIC_COLAB_TIMEOUT` | `900` | Seconds a song may take on Colab before it is done locally instead |
+| `LYRIC_COLAB_DISTRO` | `Ubuntu` | WSL distribution holding the Colab CLI (Windows) |
+
+One song uses Colab at a time; others wait for it. Re-aligning in the Lyric
+Editor always runs on this computer, and `LYRIC_ALIGN_ENGINE=whisperx` keeps
+alignment local (only the separation is sent).
+
+---
+
 ## Animations
 
 Pick an **Animation** in a style's fine-tune panel (Effects): snow, rain,

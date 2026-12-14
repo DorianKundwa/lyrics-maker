@@ -219,11 +219,13 @@ def _align_all(audio_path, lines: List[str]):
 
     wav = load_waveform(audio_path)
     breaks = detect_silences(wav, bundle.sample_rate)
+    # A GPU when there is one (the Colab worker); this changes nothing on CPU.
+    device = "cuda" if torch.cuda.is_available() else "cpu"
     with torch.inference_mode():
-        emission, _ = model(wav)
+        emission, _ = model.to(device)(wav.to(device))
 
     aligner = bundle.get_aligner()
-    spans = aligner(emission[0], tokens_per_word)  # one TokenSpan list per word
+    spans = aligner(emission[0].cpu(), tokens_per_word)  # one TokenSpan list per word
 
     seconds_per_frame = wav.shape[1] / emission.shape[1] / bundle.sample_rate
     times: List[Optional[List[float]]] = []

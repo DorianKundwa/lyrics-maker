@@ -672,8 +672,13 @@ def generate_lyrics_video(
     outro_text: str = "Thanks for watching!",
     style_options: dict | None = None,
     warnings: list | None = None,
+    alignment_json: str | None = None,
 ) -> None:
-    """Background image + synced lyrics subtitles + audio."""
+    """Background image + synced lyrics subtitles + audio.
+
+    `alignment_json` is timing already computed for these lyrics (by the Colab
+    worker); without it, untimed lyrics are aligned here.
+    """
     work_dir = Path(output_path).parent
     audio = _build_audio(work_dir, Path(audio_path), Path(outro_path) if outro_path else None)
     duration = get_media_duration(audio)
@@ -699,7 +704,7 @@ def generate_lyrics_video(
             # Keep the timing JSON inside this job's own output folder: the
             # default name is derived from the audio basename, so two jobs with
             # the same song title would otherwise share (and overwrite) it.
-            align_json = align(
+            align_json = alignment_json or align(
                 str(vocals_path),
                 str(cleaned_lyrics_path),
                 output_json=str(work_dir / "_alignment.json"),

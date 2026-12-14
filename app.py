@@ -1280,6 +1280,7 @@ async def _store_job(
     style_options: Optional[dict] = None,
     render_instrumental: bool = True,
     stem_quality: str = "standard",
+    use_colab: bool = False,
 ) -> tuple[str, dict]:
     """Save one song's uploads and record its queued job.
 
@@ -1348,6 +1349,7 @@ async def _store_job(
         "font_size": max(10, min(150, int(font_size))),
         "stem_engine": stem_engine,
         "stem_quality": stem_quality,
+        "use_colab": bool(use_colab),
         "render_instrumental": bool(render_instrumental),
         "word_highlight": word_highlight,
         "language": language,
@@ -1456,6 +1458,7 @@ async def start_process(
     sung_color:     str = Form("#FFFFFF"),
     lyric_style:    str = Form("classic"),
     style_options:  str = Form("{}"),
+    use_colab:      bool = Form(False),
 ):
     _cleanup_old_outputs()
     _cleanup_old_alignments()
@@ -1486,6 +1489,7 @@ async def start_process(
             sung_color=sung_color,
             lyric_style=lyric_style,
             style_options=style_opts,
+            use_colab=use_colab,
         )
     except ValueError as e:
         return JSONResponse({"error": str(e)}, status_code=400)
@@ -1514,6 +1518,7 @@ async def start_batch(
     style_options: str = Form("{}"),
     outro_text: str = Form("Thanks for watching!"),
     artist: str = Form(""),
+    use_colab: bool = Form(False),
 ):
     """Queue one ordinary job per audio file, paired with its same-named lyrics.
 
@@ -1570,6 +1575,7 @@ async def start_batch(
                     sung_color=sung_color,
                     lyric_style=lyric_style,
                     style_options=style_opts,
+                    use_colab=use_colab,
                 )
             )
     except (ValueError, OSError) as exc:
@@ -1645,6 +1651,26 @@ def _lyrics_are_timed(path: Path) -> bool:
     return bool(parsed) and parsed[0][0] is not None
 
 
+def _colab_process(job_id, loop, audio_path, lyrics_path, out_dir, language, quality):
+    """Send one song to Colab, reporting its steps on the job card."""
+    import aligners
+    import colab_offload
+
+    lines = [] if _lyrics_are_timed(lyrics_path) else [
+        text for _, text in proc.parse_lyrics(str(lyrics_path))
+    ]
+    return colab_offload.process_song(
+        audio_path, lines, out_dir,
+        language=language or "",
+        quality=quality,
+        engine=aligners._engine(),
+        on_step=lambda message: loop.call_soon_threadsafe(
+            lambda: _set(job_id, step=f"{message}…", progress=15)
+        ),
+        cancelled=lambda: bool(_jobs.get(job_id, {}).get("cancel_requested")),
+    )
+
+
 async def _run_job(
     job_id: str,
     audio_path, lyrics_path, bg_path, outro_path,
@@ -1665,6 +1691,7 @@ async def _run_job(
     style_options: Optional[dict] = None,
     outro_text: str = "Thanks for watching!",
     resume: bool = False,
+    use_colab: bool = False,
 ):
     audio_path = Path(audio_path)
     lyrics_path = Path(lyrics_path)
@@ -1724,6 +1751,32 @@ async def _run_job(
                 if candidate_vocals.exists() and candidate_inst.exists():
                     vocals_path, inst_audio_path = candidate_vocals, candidate_inst
                     _set(job_id, step="Reusing separated stems…", progress=25)
+        colab_alignment = None
+        if use_colab and vocals_path is None and need_stems and stem_engine == "demucs":
+            _set(job_id, step="Connecting to Colab…", progress=10)
+            try:
+                remote = await run(
+                    _colab_process, job_id, loop, audio_path, lyrics_path, out_dir,
+                    language, stem_quality,
+                )
+                vocals_path = Path(remote["vocals"])
+                inst_audio_path = Path(remote["instrumental"])
+                colab_alignment = remote["alignment"]
+                job["stem_paths"] = {
+                    "vocals": str(vocals_path),
+                    "instrumental": str(inst_audio_path),
+                }
+                _set(job_id, step="Colab finished, stems received…", progress=30)
+            except InterruptedError:
+                raise
+            except Exception as exc:
+                # Anything wrong with Colab must not cost the song.
+                print(f"[colab] Falling back to this computer: {exc}")
+                job.setdefault("warnings", []).append(
+                    f"Colab was not used ({exc}), so this song was processed on this computer."
+                )
+                _persist_jobs()
+
         if vocals_path is None and not need_stems:
             # The original mix stands in for the vocal track: generate_lyrics_video
             # only reads it to align untimed lyrics, and that is exactly the case
@@ -1788,6 +1841,7 @@ async def _run_job(
             active_color, upcoming_color, sung_color, lyric_style, outro_text,
             style_options=style_options or {},
             warnings=lyric_warnings,
+            alignment_json=colab_alignment,
         )
         if lyric_warnings:
             job.setdefault("warnings", []).extend(lyric_warnings)
