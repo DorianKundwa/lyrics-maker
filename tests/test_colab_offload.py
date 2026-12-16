@@ -59,7 +59,7 @@ def test_untimed_song_returns_stems_and_alignment(monkeypatch, online, song):
     assert seen["lyrics"] == "one\ntwo"
     assert "aligners/forced_align_mms.py" in seen["names"]
     # Nothing secret or unrelated leaves the computer.
-    assert all(n.startswith("aligners/") or n in ("song.mp3", "lyrics.txt", "job.json") for n in seen["names"])
+    assert all(n.startswith("aligners/") or n in ("song.mp3", "lyrics.txt", "job.json", "resources.py") for n in seen["names"])
     assert not (out / "_colab").exists()
 
 

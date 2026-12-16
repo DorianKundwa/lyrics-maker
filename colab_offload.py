@@ -137,6 +137,7 @@ def _build_job(work: Path, audio: Path, lines: list[str], language: str,
         archive.writestr("job.json", json.dumps(job))
         for source in sorted((ROOT / "aligners").glob("*.py")):
             archive.write(source, f"aligners/{source.name}")
+        archive.write(ROOT / "resources.py", "resources.py")
     shutil.copyfile(WORKER, work / "colab_worker.py")
     # Bytes, so Windows cannot turn the line endings into ones bash rejects.
     (work / "run.sh").write_bytes(_RUN_SCRIPT.replace("\r\n", "\n").encode("utf-8"))
