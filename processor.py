@@ -13,10 +13,13 @@ import json
 import math
 import mimetypes
 import textwrap
+from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont, ImageFilter, ImageEnhance
 
+import progress
+import resources
 from concurrency import render_timeout
 
 if sys.platform == "win32":
@@ -56,8 +59,13 @@ def _run_render(cmd: list[str], what: str) -> None:
     Raises RenderTimeout (a readable message) or CalledProcessError as before.
     """
     timeout = render_timeout()
+    # Progress needs a known length, which only the full renders pass.
+    duration = float(cmd[cmd.index("-t") + 1]) if "-t" in cmd else 0
     try:
-        result = subprocess.run(cmd, capture_output=True, timeout=timeout)
+        if progress.current() and duration > 0:
+            result = progress.run_ffmpeg(cmd, duration, timeout)
+        else:
+            result = subprocess.run(cmd, capture_output=True, timeout=timeout)
     except subprocess.TimeoutExpired as exc:
         raise RenderTimeout(
             f"{what} timed out after {int(timeout // 60)} minutes. "
@@ -552,22 +560,32 @@ _VIDEO_ENCODE = [
 ]
 
 
-def _render_threads() -> int:
-    """Threads per FFmpeg encode, budgeted across the concurrently running songs.
-
-    Three jobs encoding 1080p with the default thread count fight over the same
-    cores and end up slower than one at a time, so the budget is divided.
-    """
-    try:
-        jobs = max(1, int(os.environ.get("LYRIC_JOB_CONCURRENCY", "3")))
-    except ValueError:
-        jobs = 3
-    return max(1, (os.cpu_count() or 4) // jobs)
-
-
 def _video_encode_args() -> list[str]:
     """Encode flags plus the per-encode thread cap."""
-    return [*_VIDEO_ENCODE, "-threads", str(_render_threads())]
+    return [*_VIDEO_ENCODE, "-threads", str(resources.render_threads())]
+
+
+@contextmanager
+def _sized_background(bg_path: str | Path, output_path: str | Path):
+    """An image background resized to 1080p once, for the length of one render.
+
+    `-loop 1` decodes and scales the source again for every frame, so a large
+    photo held a render to a few frames per second.
+    """
+    if is_video_file(bg_path):
+        yield bg_path
+        return
+    output = Path(output_path)
+    sized = output.with_name(f"_{output.stem}_bg.jpg")
+    try:
+        _run_render(
+            ["ffmpeg", "-y", "-i", str(bg_path), "-vf", _VIDEO_SCALE,
+             "-frames:v", "1", "-q:v", "2", str(sized)],
+            "Background resize",
+        )
+        yield sized
+    finally:
+        sized.unlink(missing_ok=True)
 
 
 def _build_audio(work_dir: Path, main_audio: Path, outro_audio: Path | None) -> Path:
@@ -607,14 +625,15 @@ def generate_instrumental_video(
             f":x=40:y=40"
         )
 
-    cmd = [
-        *_render_inputs(bg_path, audio),
-        "-vf", vf,
-        *_output_limits(audio),
-        *_video_encode_args(),
-        str(output_path),
-    ]
-    _run_render(cmd, "Instrumental video render")
+    with _sized_background(bg_path, output_path) as background:
+        cmd = [
+            *_render_inputs(background, audio),
+            "-vf", vf,
+            *_output_limits(audio),
+            *_video_encode_args(),
+            str(output_path),
+        ]
+        _run_render(cmd, "Instrumental video render")
 
 
 def write_timing_files(timed: list[dict], work_dir: Path) -> tuple[Path, Path]:
@@ -782,14 +801,15 @@ def generate_lyrics_video(
     base_dir_escaped = _ass_escape_path(str(Path(__file__).parent.resolve()))
     vf = f"{_VIDEO_SCALE},subtitles={ass_path_escaped}:fontsdir={base_dir_escaped}"
 
-    cmd = [
-        *_render_inputs(bg_path, audio),
-        "-vf", vf,
-        *_output_limits(audio, duration),
-        *_video_encode_args(),
-        str(output_path),
-    ]
-    _run_render(cmd, "Lyrics video render")
+    with _sized_background(bg_path, output_path) as background:
+        cmd = [
+            *_render_inputs(background, audio),
+            "-vf", vf,
+            *_output_limits(audio, duration),
+            *_video_encode_args(),
+            str(output_path),
+        ]
+        _run_render(cmd, "Lyrics video render")
 
     # Returned so the editor can keep word-level timings instead of re-reading
     # the line-level SRT.
@@ -863,17 +883,18 @@ def render_style_preview(
         f"{_VIDEO_SCALE},scale=1280:720,setsar=1,"
         f"subtitles={_ass_escape_path(str(ass_path))}:fontsdir={fonts_dir}"
     )
-    cmd = _get_ffmpeg_base(bg_path) + [
-        "-i", str(bg_path),
-        "-vf", vf,
-        "-t", f"{_PREVIEW_SECONDS:.1f}",
-        "-r", "24",
-        "-c:v", "libx264", "-preset", "ultrafast", "-tune", "stillimage",
-        "-crf", "28", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-an",
-        str(out_path),
-    ]
     try:
-        _run_render(cmd, "Style preview render")
+        with _sized_background(bg_path, out_path) as background:
+            cmd = _get_ffmpeg_base(background) + [
+                "-i", str(background),
+                "-vf", vf,
+                "-t", f"{_PREVIEW_SECONDS:.1f}",
+                "-r", "24",
+                "-c:v", "libx264", "-preset", "ultrafast", "-tune", "stillimage",
+                "-crf", "28", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-an",
+                str(out_path),
+            ]
+            _run_render(cmd, "Style preview render")
     except Exception:
         # Never leave a half-written clip behind: the caller publishes only
         # complete files, and a truncated MP4 must not survive for reuse.
@@ -1006,12 +1027,12 @@ def rerender_lyrics_video(
     base_dir_escaped = _ass_escape_path(str(Path(__file__).parent.resolve()))
     vf = f"{_VIDEO_SCALE},subtitles={ass_escaped}:fontsdir={base_dir_escaped}"
 
-    cmd = [
-        *_render_inputs(bg_path, audio_path),
-        "-vf", vf,
-        *_output_limits(audio_path, duration),
-        *_video_encode_args(),
-        str(output_path),
-    ]
-
-    _run_render(cmd, "Corrected lyrics video render")
+    with _sized_background(bg_path, output_path) as background:
+        cmd = [
+            *_render_inputs(background, audio_path),
+            "-vf", vf,
+            *_output_limits(audio_path, duration),
+            *_video_encode_args(),
+            str(output_path),
+        ]
+        _run_render(cmd, "Corrected lyrics video render")

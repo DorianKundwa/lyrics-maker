@@ -30,6 +30,8 @@ import unicodedata
 from difflib import SequenceMatcher
 from typing import List, Optional, Tuple
 
+import resources
+
 try:
     from .config import ALIGN_DIR
     from .audio_utils import convert_to_wav, get_duration
@@ -937,7 +939,7 @@ def align(
 
         print("[whisperx] Transcribing (language auto-detected from audio)...")
         # Pass lang only if we have a reliable hint; otherwise let Whisper detect freely
-        transcribe_kwargs: dict = {"batch_size": 4}
+        transcribe_kwargs: dict = {"batch_size": resources.batch_size()}
         if lang:
             transcribe_kwargs["language"] = lang
         result = model.transcribe(audio, **transcribe_kwargs)

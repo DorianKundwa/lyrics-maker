@@ -30,6 +30,8 @@ import threading
 from pathlib import Path
 from typing import Callable, List, Optional
 
+import resources
+
 from .alignment_whisperx import _dp_match
 from .forced_align_mms import (
     MIN_LINE_DUR,
@@ -275,7 +277,8 @@ def _whisper_model():
                 except Exception:
                     pass
                 _WHISPER_MODEL = WhisperModel(
-                    size, device=device, compute_type=compute_type
+                    size, device=device, compute_type=compute_type,
+                    cpu_threads=resources.model_threads(),
                 )
     return _WHISPER_MODEL
 

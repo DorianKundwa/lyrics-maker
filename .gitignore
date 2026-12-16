@@ -20,3 +20,4 @@ repostflow_outbox/
 data/style_presets.json
 
 main_version/
+.stem_cache/

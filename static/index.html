@@ -1794,6 +1794,7 @@
       </div>
 
     </div>
+    <button type="button" class="btn-sm btn-sm-dark" id="btnGallery" style="margin-top:10px">🖼 Choose a background from the gallery</button>
 
     <!-- Step 4: Configuration -->
     <div class="section-label" style="margin-top:28px"><span class="num">4</span> Configuration</div>
@@ -1862,6 +1863,7 @@
         <input type="checkbox" id="use_colab" name="use_colab" value="true">
         <label for="use_colab">Use a free Colab GPU when online <span style="opacity:.6; font-weight:400;">(uploads the song and lyrics to Google; falls back to this computer)</span></label>
       </div>
+      <p class="inline-status" id="colabStatus" aria-live="polite" style="grid-column:1/-1; user-select:text"></p>
     </div>
 
     <!-- Step 5: Lyrics Style -->
@@ -3078,6 +3080,27 @@ const useColabBox = document.getElementById('use_colab');
 useColabBox.checked = localStorage.getItem('useColab') === '1';
 useColabBox.addEventListener('change', () => localStorage.setItem('useColab', useColabBox.checked ? '1' : '0'));
 
+// Say before submitting whether the song would really reach Colab.
+const colabStatus = document.getElementById('colabStatus');
+async function checkColab() {
+  colabStatus.textContent = '';
+  if (!useColabBox.checked) return;
+  colabStatus.className = 'inline-status';
+  colabStatus.textContent = 'Checking Colab…';
+  try {
+    const res = await fetch('/api/colab/status');
+    if (!res.ok) throw new Error();
+    const data = await res.json();
+    if (!useColabBox.checked) return;
+    colabStatus.className = `inline-status ${data.ready ? 'ok' : 'err'}`;
+    colabStatus.textContent = data.command ? `${data.message} To sign in, run: ${data.command}` : data.message;
+  } catch {
+    colabStatus.textContent = '';
+  }
+}
+useColabBox.addEventListener('change', checkColab);
+checkColab();
+
 form.addEventListener('submit', async e => {
   e.preventDefault();
   errorBanner.classList.remove('visible');
@@ -3814,6 +3837,95 @@ function showError(msg, resumable = false) {
 }
 
 function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+</script>
+<dialog id="galleryDialog" aria-labelledby="galleryTitle">
+  <div class="gallery-head">
+    <strong id="galleryTitle">Backgrounds · 1920×1080</strong>
+    <button type="button" class="btn-sm btn-sm-dark" id="galleryClose">Close</button>
+  </div>
+  <p class="inline-status" id="galleryStatus"></p>
+  <div id="galleryBody"></div>
+  <p class="gallery-credit">Free photos from Unsplash, via Lorem Picsum. Hover a picture for the photographer.</p>
+</dialog>
+<style>
+  #galleryDialog { width:min(960px, 94vw); max-height:86vh; margin:auto; padding:0 18px 18px; background:var(--card); color:var(--text); border:1px solid var(--border); border-radius:14px; }
+  #galleryDialog::backdrop { background:rgba(0,0,0,.7); }
+  .gallery-head { position:sticky; top:0; z-index:1; display:flex; justify-content:space-between; align-items:center; padding:14px 0; background:var(--card); }
+  #galleryBody h4 { margin:16px 0 8px; font-size:13px; }
+  .gallery-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(170px, 1fr)); gap:10px; }
+  .gallery-grid button { padding:0; border:2px solid transparent; border-radius:8px; overflow:hidden; background:none; cursor:pointer; line-height:0; }
+  .gallery-grid button:hover, .gallery-grid button:focus-visible, .gallery-grid button[aria-pressed="true"] { border-color:var(--accent); }
+  .gallery-grid img { width:100%; aspect-ratio:16/9; object-fit:cover; }
+  .gallery-credit { margin-top:14px; font-size:12px; opacity:.6; }
+</style>
+<script>
+(() => {
+  const dialog = document.getElementById('galleryDialog');
+  const body = document.getElementById('galleryBody');
+  const status = document.getElementById('galleryStatus');
+  const input = document.getElementById('background');
+  let loaded = false;
+
+  async function load() {
+    const res = await fetch('/static/backgrounds/index.json');
+    if (!res.ok) throw new Error('Could not load the gallery.');
+    const grids = {};
+    for (const item of await res.json()) {
+      if (!grids[item.group]) {
+        const heading = document.createElement('h4');
+        heading.textContent = item.group;
+        grids[item.group] = document.createElement('div');
+        grids[item.group].className = 'gallery-grid';
+        body.append(heading, grids[item.group]);
+      }
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.dataset.file = item.file;
+      button.title = `Photo by ${item.author}`;
+      const img = document.createElement('img');
+      img.loading = 'lazy';
+      img.src = `/static/backgrounds/thumbs/${item.file}`;
+      img.alt = `${item.group} background by ${item.author}`;
+      button.append(img);
+      grids[item.group].append(button);
+    }
+    loaded = true;
+  }
+
+  async function open() {
+    status.textContent = '';
+    dialog.showModal();
+    if (loaded) return;
+    try { await load(); } catch (err) { status.textContent = err.message; }
+  }
+
+  // Put the picture into the normal upload box, so every upload path works unchanged.
+  async function pick(button) {
+    status.textContent = 'Loading…';
+    try {
+      const res = await fetch(`/static/backgrounds/${button.dataset.file}`);
+      if (!res.ok) throw new Error('Could not load that picture.');
+      const files = new DataTransfer();
+      const name = `gallery-${button.dataset.file}`;
+      files.items.add(new File([await res.blob()], name, { type: 'image/jpeg' }));
+      input.files = files.files;
+      input.closest('.drop-zone').classList.add('filled');
+      document.getElementById('fn-bg').textContent = name;
+      input.dispatchEvent(new Event('change'));
+      body.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b === button)));
+      dialog.close();
+    } catch (err) {
+      status.textContent = err.message;
+    }
+  }
+
+  document.getElementById('btnGallery').addEventListener('click', open);
+  document.getElementById('galleryClose').addEventListener('click', () => dialog.close());
+  body.addEventListener('click', event => {
+    const button = event.target.closest('button[data-file]');
+    if (button) pick(button);
+  });
+})();
 </script>
 </body>
 </html>

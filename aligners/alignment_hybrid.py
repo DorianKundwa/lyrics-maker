@@ -24,6 +24,8 @@ import argparse
 import unicodedata
 from typing import List, Optional, Tuple, Dict
 
+import resources
+
 try:
     from .config import ALIGN_DIR
     from .audio_utils import convert_to_wav, get_duration
@@ -938,7 +940,7 @@ def align(
         if audio_duration <= 0:
             audio_duration = len(audio) / 16000.0
 
-        result = model.transcribe(audio, batch_size=4, language=lang)
+        result = model.transcribe(audio, batch_size=resources.batch_size(), language=lang)
         detected_lang = result.get("language", lang)
 
         model_a, metadata = whisperx.load_align_model(

@@ -30,3 +30,4 @@ faster-whisper>=1.0
 # may still import, but `pip check` will report it.
 numpy>=1.24,<2
 pandas>=2.2,<2.3
+psutil>=5.9

@@ -21,6 +21,8 @@ from urllib.parse import urlparse
 
 from starlette.background import BackgroundTask
 
+import progress
+import resources
 from concurrency import run_stem
 from fastapi import BackgroundTasks, FastAPI, File, Form, UploadFile, Request
 from fastapi.responses import FileResponse, JSONResponse
@@ -827,6 +829,9 @@ MAX_JOB_SLOTS = 4
 SETTINGS_STORE = ALIGN_DIR / "_settings.json"
 
 
+_MEMORY_RETRY_SECONDS = 5
+
+
 def _job_concurrency() -> int:
     """Job slots from LYRIC_JOB_CONCURRENCY (default 3), clamped to 1-4."""
     try:
@@ -876,15 +881,20 @@ class _SlotGate:
         self._used: set[int] = set()
 
     async def acquire(self) -> int:
-        async with self._cond:
-            while self.active >= _job_concurrency():
-                await self._cond.wait()
-            slot = 1
-            while slot in self._used:
-                slot += 1
-            self._used.add(slot)
-            self.active += 1
-            return slot
+        while True:
+            async with self._cond:
+                while self.active >= _job_concurrency():
+                    await self._cond.wait()
+                # A first song always starts; more only while there is free RAM.
+                if not self.active or resources.room_for_another_song():
+                    slot = 1
+                    while slot in self._used:
+                        slot += 1
+                    self._used.add(slot)
+                    self.active += 1
+                    return slot
+            # Nothing notifies when memory frees up, so look again shortly.
+            await asyncio.sleep(_MEMORY_RETRY_SECONDS)
 
     async def release(self, slot: int) -> None:
         async with self._cond:
@@ -1607,11 +1617,43 @@ def _set(job_id, *, step="", progress=0):
     job.update(
         status="running",
         step=step,
+        step_label=step,
         progress=progress,
         last_update_at=time.time(),
         error_code=None,
     )
     _persist_jobs()
+
+
+def _with_progress(job_id, loop, span, fn, *args, **kwargs):
+    """Call `fn` on this thread, showing its percentage and time left on the job.
+
+    `span` is the slice of the overall progress bar this stage fills.
+    """
+    first: list = []
+
+    def show(fraction: float, remaining: Optional[float]) -> None:
+        job = _jobs.get(job_id)
+        if job is None or job.get("status") != "running":
+            return
+        start, end = span
+        text = f"{job.get('step_label', '')} {int(fraction * 100)}%"
+        if remaining is not None:
+            minutes = int(remaining // 60)
+            text += f" · about {minutes} min left" if minutes else " · under a minute left"
+        job.update(step=text, progress=int(start + fraction * (end - start)),
+                   last_update_at=time.time())
+
+    def report(fraction: float) -> None:
+        now = time.monotonic()
+        if not first or fraction < first[1]:
+            first[:] = [now, fraction]  # a new command started
+        done = fraction - first[1]
+        remaining = (now - first[0]) * (1 - fraction) / done if done > 0.02 else None
+        loop.call_soon_threadsafe(show, fraction, remaining)
+
+    with progress.listen(report):
+        return fn(*args, **kwargs)
 
 
 def _valid_image(path: Path) -> bool:
@@ -1751,6 +1793,13 @@ async def _run_job(
                 if candidate_vocals.exists() and candidate_inst.exists():
                     vocals_path, inst_audio_path = candidate_vocals, candidate_inst
                     _set(job_id, step="Reusing separated stems…", progress=25)
+        if vocals_path is None and need_stems and stem_engine == "demucs":
+            from stem_separator import cached_stems
+            found = await run(cached_stems, audio_path, stem_quality, str(out_dir))
+            if found:
+                vocals_path, inst_audio_path = Path(found[0]), Path(found[1])
+                job["stem_paths"] = {"vocals": found[0], "instrumental": found[1]}
+                _set(job_id, step="Reusing vocals separated earlier…", progress=30)
         colab_alignment = None
         if use_colab and vocals_path is None and need_stems and stem_engine == "demucs":
             _set(job_id, step="Connecting to Colab…", progress=10)
@@ -1767,6 +1816,8 @@ async def _run_job(
                     "instrumental": str(inst_audio_path),
                 }
                 _set(job_id, step="Colab finished, stems received…", progress=30)
+                from stem_separator import remember_stems
+                await run(remember_stems, audio_path, stem_quality, str(vocals_path), str(inst_audio_path))
             except InterruptedError:
                 raise
             except Exception as exc:
@@ -1793,9 +1844,14 @@ async def _run_job(
             # Demucs has its own slot (LYRIC_STEM_CONCURRENCY), separate from
             # lyric alignment, so two songs can be in different stages at once.
             vocals_path, inst_audio_path = await run_stem(
+                _with_progress, job_id, loop, (15, 30),
                 separate_audio, audio_path, stem_engine, str(out_dir),
                 stem_warnings, stem_quality,
             )
+            # A warning means a fallback was used, which is not worth keeping.
+            if stem_engine == "demucs" and not stem_warnings:
+                from stem_separator import remember_stems
+                await run(remember_stems, audio_path, stem_quality, str(vocals_path), str(inst_audio_path))
             job["stem_paths"] = {
                 "vocals": str(vocals_path),
                 "instrumental": str(inst_audio_path),
@@ -1820,6 +1876,7 @@ async def _run_job(
             else:
                 _set(job_id, step="Rendering instrumental video…", progress=35)
                 await run(
+                    _with_progress, job_id, loop, (35, 65),
                     proc.generate_instrumental_video,
                     bg_path, inst_audio_path, inst_path, outro_path, title, artist,
                     font_name,
@@ -1836,6 +1893,7 @@ async def _run_job(
         _set(job_id, step="Rendering lyrics video…", progress=65)
         lyric_warnings: list = []
         timed = await run(
+            _with_progress, job_id, loop, (65, 99),
             proc.generate_lyrics_video,
             bg_path, audio_path, vocals_path, lyrics_path, lv_path, outro_path, title, artist, font_name, font_size, word_highlight, language,
             active_color, upcoming_color, sung_color, lyric_style, outro_text,
@@ -1946,6 +2004,14 @@ async def _run_job(
         job.pop("slot", None)
         await gate.release(slot)
         _persist_jobs()
+
+
+@app.get("/api/colab/status")
+async def colab_status():
+    """Whether a song sent to Colab right now would actually run there."""
+    import colab_offload
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(None, colab_offload.check_ready)
 
 
 @app.post("/api/settings/concurrency")

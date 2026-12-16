@@ -96,6 +96,36 @@ def _linux_path(path: Path) -> str:
     return f"/mnt/{drive[0].lower()}" + rest.replace("\\", "/")
 
 
+def check_ready() -> dict:
+    """{"ready", "message", "command"} for the upload form. Starts no GPU."""
+    command = ""
+    try:
+        if not _online():
+            raise ColabUnavailable("there is no internet connection")
+        result = subprocess.run(
+            _linux_command(
+                "timeout", "40", "bash", "-c",
+                'c="$HOME/.local/bin/colab"; [ -x "$c" ] || c="$(command -v colab)"; '
+                '[ -n "$c" ] || exit 10; "$c" usage',
+            ),
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
+        )
+        if result.returncode == 0:
+            return {"ready": True, "message": "Colab is signed in and ready.", "command": ""}
+        # Never shown or logged: the sign-in text carries a one-off code.
+        output = (result.stdout + result.stderr).decode("utf-8", "replace").lower()
+        if result.returncode == 10:
+            raise ColabUnavailable("the Colab tool is not installed")
+        if "authorization code" in output:
+            command = " ".join(_linux_command("bash", "-lc", '"~/.local/bin/colab usage"'))
+            raise ColabUnavailable("you are not signed in to Colab")
+        raise ColabUnavailable("Colab did not answer")
+    except (ColabUnavailable, OSError, subprocess.SubprocessError) as exc:
+        reason = str(exc) if isinstance(exc, ColabUnavailable) else "Colab could not be checked"
+        return {"ready": False, "message": f"This song would run on this computer: {reason}.",
+                "command": command}
+
+
 def _build_job(work: Path, audio: Path, lines: list[str], language: str,
                model: str, engine: Optional[str]) -> None:
     """Pack what the VM needs: the song, its lyric lines and the aligners code."""
