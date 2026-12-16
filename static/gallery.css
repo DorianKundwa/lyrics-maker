@@ -1,0 +1,9 @@
+  #galleryDialog { width:min(960px, 94vw); max-height:86vh; margin:auto; padding:0 18px 18px; background:var(--card); color:var(--text); border:1px solid var(--border); border-radius:14px; }
+  #galleryDialog::backdrop { background:rgba(0,0,0,.7); }
+  .gallery-head { position:sticky; top:0; z-index:1; display:flex; justify-content:space-between; align-items:center; padding:14px 0; background:var(--card); }
+  #galleryBody h4 { margin:16px 0 8px; font-size:13px; }
+  .gallery-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(170px, 1fr)); gap:10px; }
+  .gallery-grid button { padding:0; border:2px solid transparent; border-radius:8px; overflow:hidden; background:none; cursor:pointer; line-height:0; }
+  .gallery-grid button:hover, .gallery-grid button:focus-visible, .gallery-grid button[aria-pressed="true"] { border-color:var(--accent); }
+  .gallery-grid img { width:100%; aspect-ratio:16/9; object-fit:cover; }
+  .gallery-credit { margin-top:14px; font-size:12px; opacity:.6; }

@@ -1115,6 +1115,7 @@ def parse_alignment_json(json_path: str) -> List[dict]:
                 "end":   float(frag.get("end",   0)),
                 "text":  text,
                 "words": frag.get("words", []),
+                "doubtful": bool(frag.get("suspicious")),
             })
         return result
     except Exception as e:

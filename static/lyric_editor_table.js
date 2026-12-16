@@ -24,8 +24,13 @@
     const rows = segments.map((s, i) => {
       if (q && !String(s.text || '').toLowerCase().includes(q)) return '';
       const sel = i === LE.selectedIndex ? ' le-row--sel' : '';
+      // `doubtful` holds the timing the aligner was unsure of; a moved line is clear.
+      const doubt = !!s.doubtful && s.doubtful[0] === s.start && s.doubtful[1] === s.end;
+      const warn = doubt
+        ? ' <span class="le-doubt" role="img" aria-label="Check this line\'s timing" title="The aligner was unsure of this timing. Check it.">⚠</span>'
+        : '';
       return `<tr class="le-row${sel}" data-i="${i}">
-        <td class="le-td le-idx">${i + 1}</td>
+        <td class="le-td le-idx">${i + 1}${warn}</td>
         <td class="le-td le-time" data-field="start" data-i="${i}">${LE.toDisplay(s.start)}</td>
         <td class="le-td le-time" data-field="end"   data-i="${i}">${LE.toDisplay(s.end)}</td>
         <td class="le-td le-dur">${(s.end - s.start).toFixed(2)}s</td>

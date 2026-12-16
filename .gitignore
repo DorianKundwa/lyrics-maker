@@ -21,3 +21,6 @@ data/style_presets.json
 
 main_version/
 .stem_cache/
+lyrics_extractor/
+*.ipynb_checkpoints/
+graphify-out/

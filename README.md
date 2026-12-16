@@ -49,6 +49,12 @@ source venv/bin/activate
 pip install -r requirements.txt
 ```
 
+For the exact versions CI tests with, install `requirements.lock` instead. After
+changing `requirements.txt`, rebuild it with
+`uv pip compile requirements.txt requirements-dev.txt --universal --python-version 3.9 -o requirements.lock`.
+The optional Aeneas fallback is separate: `pip install -r requirements-aeneas.txt`
+after the line above (it needs a C compiler and eSpeak).
+
 The alignment and stem dependencies are large: torch/torchaudio plus model
 weights on first use. The default `combo` aligner downloads the ~1.2 GB MMS_FA
 checkpoint; WhisperX, if you switch to it, downloads the Whisper `small` model
@@ -139,6 +145,7 @@ All videos are YouTube-ready (yuv420p, AAC 192k, faststart flag).
 ```
 lyrics-video-maker/
 ├── app.py                 ← FastAPI server, job queue, Lyric Editor endpoints
+├── previews.py            ← Style preview and preset routes, preview cache
 ├── processor.py           ← Lyrics parsing, FFmpeg, thumbnail
 ├── lyric_styles.py        ← Style presets, per-style options, ASS generation
 ├── fonts/                 ← OFL font licences (the .ttf files sit in the root: that is the fontsdir)
@@ -152,11 +159,11 @@ lyrics-video-maker/
 │   ├── forced_align_mms.py← MMS_FA CTC forced alignment
 │   ├── alignment_whisperx.py
 │   └── alignment_aeneas.py
-├── static/                ← Web UI and Lyric Editor modules
+├── static/                ← Web UI (index.html, app.js, app.css) and Lyric Editor modules
 ├── tests/                 ← pytest suite
 ├── tools/eval_alignment.py← JamendoLyrics accuracy harness
 ├── uploads/               ← Temporary uploads (auto-created)
-├── outputs/               ← Rendered files (auto-created, pruned after 1 h)
+├── outputs/               ← Rendered files (auto-created, pruned after 7 days)
 └── alignments/            ← Editor audio/background copies (pruned after 7 days)
 ```
 
@@ -245,7 +252,7 @@ may be in flight or queued (`429` beyond that, which the picker shows as
 “Previews are catching up…”), the per-key locks are dropped once idle, and
 the 80 newest clips / 7 days are kept. Scratch work older than an hour, orphan
 subtitles, clips from an older version and the legacy flat layout are pruned.
-Bump `PREVIEW_VERSION` in `app.py` to invalidate every clip when the sample
+Bump `PREVIEW_VERSION` in `previews.py` to invalidate every clip when the sample
 script or render settings change.
 
 The picker annotates the sample (`aria-live`) and keeps the last successful
@@ -511,7 +518,7 @@ library; choose it under **Publish**. Nothing is uploaded until you publish.
 ## Tips
 
 - For long songs (4+ minutes) rendering takes 2–5 minutes. This is normal — FFmpeg is encoding 1080p video.
-- Editor audio/background copies and alignment JSONs are kept for 7 days for re-renders, then pruned on the next submission. Rendered files in `outputs/` are pruned after 1 hour.
+- Editor audio/background copies and alignment JSONs are kept for 7 days for re-renders, then pruned on the next submission. Rendered files in `outputs/` are also pruned after 7 days.
 - Use a **high-resolution background** (at least 1920×1080) for the sharpest results.
 - The **outro audio** is great for fade-out tracks, copyright-free outros, or branding sounds.
 - LRC timestamps from the web may need slight adjustment if the song has a long intro.
