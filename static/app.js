@@ -1570,18 +1570,17 @@ function selectStyle(id) {
   const style = styleSpecs.find(item => item.id === id) || styleSpecs[0];
   if (!style) return;
   activeStyle = style;
-  styleValues = { ...optionDefaults(style), ...keptEffects() };
+  // Carry over every setting the new style also has, so switching style
+  // keeps the user's tuning.
+  const defaults = optionDefaults(style);
+  const carried = Object.fromEntries(
+    Object.entries(styleValues || {}).filter(([key]) => key in defaults));
+  styleValues = { ...defaults, ...carried, ...keptEffects() };
   styleGrid.querySelectorAll('.style-card').forEach(card => {
     card.classList.toggle('sc-selected', card.dataset.style === style.id);
   });
   const radio = styleGrid.querySelector('input[value="' + style.id + '"]');
   if (radio) radio.checked = true;
-  // Each style carries its own default face; picking a font afterwards still
-  // wins for that style, but the next style choice starts from its own.
-  if (fontSelect && style.font) {
-    const option = Array.from(fontSelect.options).find(o => o.value === style.font);
-    if (option) fontSelect.value = style.font;
-  }
   buildTune(style);
   syncStyleOptions();
   applyPreviewVars();
@@ -1650,8 +1649,16 @@ function scheduleStylePreview(delay = 450) {
   previewTimer = setTimeout(fetchStylePreview, delay);
 }
 
+const triedBackdrops = new WeakSet();
 async function fetchStylePreview() {
   if (!activeStyle) return;
+  // Pick up an already-chosen background the sample hasn't used yet.
+  const chosen = document.getElementById('background')?.files?.[0];
+  if (chosen && !previewMediaHash && !triedBackdrops.has(chosen)) {
+    triedBackdrops.add(chosen);
+    await uploadPreviewMedia(chosen);
+    return;                                        // upload re-schedules the render
+  }
   const token = ++previewToken;
   const colour = id => document.getElementById(id)?.value || '';
   const body = {
