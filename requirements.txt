@@ -7,7 +7,6 @@ rapidfuzz>=3.6.0
 jellyfish>=1.0.3
 langdetect>=1.0.9
 scipy>=1.12.0
-aeneas>=1.7.3.0
 openai-whisper>=20231117
 yt-dlp>=2025.10.14
 beautifulsoup4>=4.12.0
@@ -25,5 +24,9 @@ faster-whisper>=1.0
 # WhisperX's pyannote/spacy chain comes from the environment. The installed
 # wheels were built against numpy 1.x, and pandas 1.5 cannot load with numpy 2
 # on Python 3.9; keep both on the versions this stack is built for.
+# WhisperX 3.3.2 and later declare numpy 2, so with the pin below a fresh install
+# resolves to an older WhisperX. An environment that already holds a newer one
+# may still import, but `pip check` will report it.
 numpy>=1.24,<2
 pandas>=2.2,<2.3
+psutil>=5.9

@@ -1,0 +1,4 @@
+# Optional last-resort aligner. It does not build unless numpy is already
+# installed, and needs a C compiler and eSpeak, so install it after requirements.txt:
+#   pip install -r requirements-aeneas.txt
+aeneas>=1.7.3.0

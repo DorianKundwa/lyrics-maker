@@ -1,7 +1,9 @@
-"""Engine dispatch: WhisperX by default, forced/combo when selected or as fallback."""
+"""Engine dispatch: combo by default, forced/WhisperX when selected or as fallback."""
 import sys
 import types
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -29,12 +31,15 @@ def _forbidden(label):
     return refuse
 
 
-def test_whisperx_is_the_default_engine(monkeypatch, tmp_path):
-    monkeypatch.delenv("LYRIC_ALIGN_ENGINE", raising=False)
-    monkeypatch.setitem(sys.modules, "whisperx", types.ModuleType("whisperx"))
-    out = tmp_path / "whisperx.json"
-    monkeypatch.setattr(whisperx_mod, "align", _writer(out))
-    monkeypatch.setattr(aligners.alignment_combo, "align_lyrics", _forbidden("combo"))
+@pytest.mark.parametrize("choice", [None, "auto", "no-such-engine"])
+def test_combo_is_the_default_engine(monkeypatch, tmp_path, choice):
+    if choice is None:
+        monkeypatch.delenv("LYRIC_ALIGN_ENGINE", raising=False)
+    else:
+        monkeypatch.setenv("LYRIC_ALIGN_ENGINE", choice)
+    out = tmp_path / "combo.json"
+    monkeypatch.setattr(aligners.alignment_combo, "align_lyrics", _writer(out))
+    monkeypatch.setattr(whisperx_mod, "align", _forbidden("WhisperX"))
     monkeypatch.setattr(forced_mod, "align_lyrics", _forbidden("forced"))
 
     path = aligners.align("song.wav", "lyrics.txt", str(out))
@@ -62,17 +67,27 @@ def test_combo_engine_starts_with_the_forced_repair(monkeypatch, tmp_path):
     assert path == str(out)
 
 
-def test_whisperx_failure_falls_back_to_combo(monkeypatch, tmp_path):
-    monkeypatch.delenv("LYRIC_ALIGN_ENGINE", raising=False)
+def test_whisperx_can_still_be_selected(monkeypatch, tmp_path):
+    monkeypatch.setenv("LYRIC_ALIGN_ENGINE", "whisperx")
     monkeypatch.setitem(sys.modules, "whisperx", types.ModuleType("whisperx"))
+    out = tmp_path / "whisperx.json"
+    monkeypatch.setattr(whisperx_mod, "align", _writer(out))
+    monkeypatch.setattr(aligners.alignment_combo, "align_lyrics", _forbidden("combo"))
+
+    path = aligners.align("song.wav", "lyrics.txt", str(out))
+    assert path == str(out)
+
+
+def test_combo_failure_falls_back_to_forced(monkeypatch, tmp_path):
+    monkeypatch.delenv("LYRIC_ALIGN_ENGINE", raising=False)
     out = tmp_path / "fallback.json"
 
-    def broken_whisperx(*a, **k):
-        raise RuntimeError("whisperx unavailable")
+    def broken_combo(*a, **k):
+        raise RuntimeError("combo unavailable")
 
-    monkeypatch.setattr(whisperx_mod, "align", broken_whisperx)
-    monkeypatch.setattr(aligners.alignment_combo, "align_lyrics", _writer(out))
-    monkeypatch.setattr(forced_mod, "align_lyrics", _forbidden("forced"))
+    monkeypatch.setattr(aligners.alignment_combo, "align_lyrics", broken_combo)
+    monkeypatch.setattr(forced_mod, "align_lyrics", _writer(out))
+    monkeypatch.setattr(whisperx_mod, "align", _forbidden("WhisperX"))
 
     path = aligners.align("song.wav", "lyrics.txt", str(out))
     assert path == str(out)

@@ -49,12 +49,17 @@ source venv/bin/activate
 pip install -r requirements.txt
 ```
 
+For the exact versions CI tests with, install `requirements.lock` instead. After
+changing `requirements.txt`, rebuild it with
+`uv pip compile requirements.txt requirements-dev.txt --universal --python-version 3.9 -o requirements.lock`.
+The optional Aeneas fallback is separate: `pip install -r requirements-aeneas.txt`
+after the line above (it needs a C compiler and eSpeak).
+
 The alignment and stem dependencies are large: torch/torchaudio plus model
-weights on first use. WhisperX (the default) downloads the Whisper `small`
-model plus a language-specific alignment model; Demucs is ~1.3 GB. The ~1.2 GB
-MMS_FA checkpoint is only downloaded if you switch to the `combo` or `forced`
-engine. Without these, the app falls back to Aeneas timing and FFmpeg phase
-cancellation.
+weights on first use. The default `combo` aligner downloads the ~1.2 GB MMS_FA
+checkpoint; WhisperX, if you switch to it, downloads the Whisper `small` model
+plus a language-specific alignment model; Demucs is ~1.3 GB. Without these, the
+app falls back to Aeneas timing and FFmpeg phase cancellation.
 
 ### Optional: lyrics provider token
 
@@ -85,7 +90,7 @@ python -m uvicorn app:app --host 127.0.0.1 --port 8000
 
 Then open **http://localhost:8000** in your browser.
 
-The server listens on `127.0.0.1` only, so other devices on your network can't reach it. To allow access from other machines, change the host to `0.0.0.0`, but only on a trusted network: the app has no login.
+The server listens on `127.0.0.1` only, so other devices on your network can't reach it. To allow access from other machines, change the host to `0.0.0.0`, but only on a trusted network: the app has no login. Also set `LYRIC_ALLOWED_HOSTS` to the name or IP address you type into the browser, or requests are refused.
 
 ---
 
@@ -140,6 +145,7 @@ All videos are YouTube-ready (yuv420p, AAC 192k, faststart flag).
 ```
 lyrics-video-maker/
 ├── app.py                 ← FastAPI server, job queue, Lyric Editor endpoints
+├── previews.py            ← Style preview and preset routes, preview cache
 ├── processor.py           ← Lyrics parsing, FFmpeg, thumbnail
 ├── lyric_styles.py        ← Style presets, per-style options, ASS generation
 ├── fonts/                 ← OFL font licences (the .ttf files sit in the root: that is the fontsdir)
@@ -153,11 +159,11 @@ lyrics-video-maker/
 │   ├── forced_align_mms.py← MMS_FA CTC forced alignment
 │   ├── alignment_whisperx.py
 │   └── alignment_aeneas.py
-├── static/                ← Web UI and Lyric Editor modules
+├── static/                ← Web UI (index.html, app.js, app.css) and Lyric Editor modules
 ├── tests/                 ← pytest suite
 ├── tools/eval_alignment.py← JamendoLyrics accuracy harness
 ├── uploads/               ← Temporary uploads (auto-created)
-├── outputs/               ← Rendered files (auto-created, pruned after 1 h)
+├── outputs/               ← Rendered files (auto-created, pruned after 7 days)
 └── alignments/            ← Editor audio/background copies (pruned after 7 days)
 ```
 
@@ -246,7 +252,7 @@ may be in flight or queued (`429` beyond that, which the picker shows as
 “Previews are catching up…”), the per-key locks are dropped once idle, and
 the 80 newest clips / 7 days are kept. Scratch work older than an hour, orphan
 subtitles, clips from an older version and the legacy flat layout are pruned.
-Bump `PREVIEW_VERSION` in `app.py` to invalidate every clip when the sample
+Bump `PREVIEW_VERSION` in `previews.py` to invalidate every clip when the sample
 script or render settings change.
 
 The picker annotates the sample (`aria-live`) and keeps the last successful
@@ -324,37 +330,34 @@ knowing when queueing a long song.
 
 When the lyrics carry no timestamps, the engines are tried in this order:
 
-1. **WhisperX (default)** — transcribes the isolated vocal with Whisper, then
-   matches the transcript words to your lyrics. Because the timings come from
-   what is actually sung, a track that opens slowly and then switches to fast
-   rap does not drag every later line out of sync. Uses the `small` Whisper
-   model plus a language-specific alignment model on first use, and takes
-   several minutes per song on CPU.
-2. **Forced + Whisper repair (`combo`)** — set `LYRIC_ALIGN_ENGINE=combo` to
-   place every *known* lyric word on the vocal with MMS_FA (no transcription in
-   the loop), then re-check only the lines MMS_FA flags with a short
-   faster-whisper window. Fast and accurate on steady-tempo songs, but the
-   monotonic CTC pass can drift when the tempo changes abruptly. Downloads a
-   ~1.2 GB MMS_FA checkpoint; needs torchaudio 2.6–2.8
-   (`torchaudio.functional.forced_align` was removed in 2.9).
-3. **MMS_FA only** — set `LYRIC_ALIGN_ENGINE=forced` to skip the repair pass.
+1. **Forced + Whisper repair (`combo`, default)** — places every *known* lyric
+   word on the isolated vocal with MMS_FA (no transcription in the loop), then
+   re-checks only the lines MMS_FA flags with a short faster-whisper window.
+   Downloads a ~1.2 GB MMS_FA checkpoint on first use and needs torchaudio
+   2.6–2.8 (`torchaudio.functional.forced_align` was removed in 2.9).
+2. **MMS_FA only** — set `LYRIC_ALIGN_ENGINE=forced` to skip the repair pass.
+3. **WhisperX** — set `LYRIC_ALIGN_ENGINE=whisperx`. It transcribes the vocal
+   with Whisper, then matches the transcript words to your lyrics. Worth trying
+   when the timing drifts, for example where the lyrics leave out a sung verse or
+   chorus.
 4. **Aeneas / heuristic** — last-resort fallbacks.
 
 If the selected engine fails, the others are tried in turn, so a missing model
 or a failed transcription does not leave you without timed lyrics.
 
-**Vocal Language** on the form defaults to English. Choose Auto-detect (or the
-song's own language) for non-English lyrics. The hint is passed to WhisperX and
-to the combo repair pass; plain MMS_FA forced alignment ignores it.
+**Vocal Language** on the form defaults to Auto-detect, which reads the language
+from your lyrics. Pick one only if it guesses wrong. The hint is passed to
+WhisperX and to the combo repair pass; plain MMS_FA forced alignment ignores it.
 
 | Variable | Default | Effect |
 |---|---|---|
-| `LYRIC_ALIGN_ENGINE` | `whisperx` | `whisperx` (default), `combo` (forced + repair), `forced`, or `auto` |
+| `LYRIC_ALIGN_ENGINE` | `combo` | `combo` (default: forced + repair), `forced`, `whisperx`, or `auto` |
 | `LYRIC_WHISPER_MODEL` | `small` | faster-whisper model used by the combo repair pass |
 | `LYRIC_JOB_CONCURRENCY` | `3` | Default for how many songs may render at once (1–4). The Slots control in the Concurrent jobs panel changes it while running and is saved |
 | `LYRIC_STEM_CONCURRENCY` | `1` | How many Demucs stem separations may run at once, process-wide |
-| `LYRIC_RENDER_TIMEOUT` | `1800` | Seconds a single FFmpeg/Demucs call may run before it is killed and the job fails with a timeout message |
+| `LYRIC_RENDER_TIMEOUT` | `7200` | Seconds a single FFmpeg/Demucs call may run before it is killed and the job fails with a timeout message |
 | `LYRIC_ALIGN_CONCURRENCY` | `1` | How many model-based lyric alignments may run at once, process-wide |
+| `LYRIC_ALLOWED_HOSTS` | empty | Extra host names (comma-separated) the server answers to. `localhost`, `127.0.0.1` and `::1` always work; add your machine's address if you open the app from another device |
 
 Stem separation and lyric alignment have independent slots, so with the default
 `LYRIC_JOB_CONCURRENCY=3` up to three songs are in progress at any moment and one
@@ -425,27 +428,19 @@ stems (`--stems demucs-hq` for high quality, `--stems none` for the full mix).
 existing environments keep working. FFmpeg's encoder threads are divided by
 `LYRIC_JOB_CONCURRENCY` so three concurrent renders do not fight over the cores.
 
-The benchmark below was measured before WhisperX became the default. Forced
-alignment and combo still score higher on that five-track set, so
-`LYRIC_ALIGN_ENGINE=forced` or `combo` is worth trying for steady-tempo material.
-WhisperX is the default because its transcript-driven timings do not depend on
-the monotonic CTC assumption that drifts on a slow intro that turns into fast
-rap — the case this switch is for.
+Share of word onsets within ±0.3 s of the JamendoLyrics reference, on the app's
+Demucs vocal stem, with words paired by their text:
 
-Measured on five Spanish songs from JamendoLyrics with word-level reference timings,
-the forced aligner places **93.7%** of word onsets within ±0.3 s (mean error 0.06–0.22 s
-on four of the five tracks) against **30.8%** for WhisperX at the time. WhisperX's
-bundled Pyannote VAD was returning no speech on this machine; with Silero VAD it now
-re-scores Baila at **44.7%** (MAE 3.86 s) instead of 3.5%, still below forced on that
-mix. The app aligns the Demucs vocal stem, where both engines do better. The one
-weak forced track still beats the old path (76.3% vs 3.3%); its stalled lines are
-marked `suspicious` in the alignment JSON with a reason. On the same five mix tracks
-the combo engine
-measures **94.3%** (MAE 0.72 s) against 93.7% for forced alone, by repairing three
-Caralibro lines (76.3% → 80.6%); the other four tracks have no flagged lines and
-cost no speech recognition. On the app's Demucs vocal stem, Caralibro scores
-**99.5%** (MAE 0.053 s), so the weak mix number is mostly a mix-audio artifact.
-A rejected repair always leaves the forced timing in place.
+| English song | Combo | WhisperX |
+|---|---|---|
+| JASON MILLER – Crowd Pleaser (hip-hop) | 96.5% | 87.5% |
+| Wordsmith – The Statement (hip-hop) | 98.6% | 89.3% |
+| HILA – Give Me the Same (pop) | 92.9% | 81.3% |
+| Avercage – Embers (rock) | 52.4% | 19.4% |
+| Tom Orlando – The One (R&B) | 86.7% | 61.8% |
+
+On five Spanish songs Combo placed about 93% and WhisperX about 76%. Neither is
+dependable on every song: check the timing in the Lyric Editor before publishing.
 
 Re-run the measurement:
 
@@ -460,10 +455,70 @@ several minutes for WhisperX. Details in
 
 ---
 
+## Colab GPU (optional)
+
+Tick **Use a free Colab GPU when online** on the upload form to separate the
+vocals and align the lyrics on a Google Colab T4 instead of this computer. Video
+rendering stays local. If there is no internet, no GPU, no sign-in or anything
+else goes wrong, the song is processed here as usual and the job shows why.
+
+**Each song sent this way is uploaded to your Google account's Colab VM.** Free
+GPUs are limited and not guaranteed, and Google's Colab terms for automated use
+on the free tier are not clear: read them before relying on it.
+
+Setup, once. Google's Colab CLI runs on Linux and macOS only, so Windows needs
+WSL (`wsl --install -d Ubuntu`, then open it and create your user):
+
+```bash
+sudo apt-get update && sudo apt-get install -y pipx
+pipx install google-colab-cli
+pipx inject google-colab-cli keyrings.alt   # remembers the sign-in
+~/.local/bin/colab usage                    # opens the Google sign-in
+```
+
+`keyrings.alt` stores the sign-in token **unencrypted** in
+`~/.local/share/python_keyring/`, and the sign-in covers your Google Cloud
+resources, not only Colab. `colab logout` deletes it.
+
+| Variable | Default | Effect |
+|---|---|---|
+| `LYRIC_COLAB_TIMEOUT` | `900` | Seconds a song may take on Colab before it is done locally instead |
+| `LYRIC_COLAB_DISTRO` | `Ubuntu` | WSL distribution holding the Colab CLI (Windows) |
+
+One song uses Colab at a time; others wait for it. Re-aligning in the Lyric
+Editor always runs on this computer, and `LYRIC_ALIGN_ENGINE=whisperx` keeps
+alignment local (only the separation is sent).
+
+---
+
+## Animations
+
+Pick an **Animation** in a style's fine-tune panel (Effects): snow, rain,
+floating particles, bokeh lights, fireflies, twinkling stars, confetti,
+bubbles, rising embers, hearts or blossom petals. **Amount** and **Speed**
+adjust it. Effects are drawn behind the lyrics in the lyrics video (not the
+instrumental video). The style preview shows them; in the Lyric Editor they
+appear after **Re-render**.
+
+---
+
+## Publishing with RepostFlow
+
+**Send to RepostFlow** (on a finished song, and in the Lyric Editor after a
+re-render) copies the newest lyrics video, its thumbnail and a small details
+file into `repostflow_outbox/`. Set `LYRIC_REPOSTFLOW_DIR` to use another
+folder.
+
+In RepostFlow, add that folder once under **Settings → Watched Folders**, and do
+not use it as the source of an automation rule. Each video then appears in the
+library; choose it under **Publish**. Nothing is uploaded until you publish.
+
+---
+
 ## Tips
 
 - For long songs (4+ minutes) rendering takes 2–5 minutes. This is normal — FFmpeg is encoding 1080p video.
-- Editor audio/background copies and alignment JSONs are kept for 7 days for re-renders, then pruned on the next submission. Rendered files in `outputs/` are pruned after 1 hour.
+- Editor audio/background copies and alignment JSONs are kept for 7 days for re-renders, then pruned on the next submission. Rendered files in `outputs/` are also pruned after 7 days.
 - Use a **high-resolution background** (at least 1920×1080) for the sharpest results.
 - The **outro audio** is great for fade-out tracks, copyright-free outros, or branding sounds.
 - LRC timestamps from the web may need slight adjustment if the song has a long intro.

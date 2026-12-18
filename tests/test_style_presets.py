@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 import app  # noqa: E402
+import previews  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 client = TestClient(app.app)
@@ -17,7 +18,7 @@ client = TestClient(app.app)
 @pytest.fixture
 def presets_file(tmp_path, monkeypatch):
     path = tmp_path / "data" / "style_presets.json"
-    monkeypatch.setattr(app, "PRESETS_FILE", path)
+    monkeypatch.setattr(previews, "PRESETS_FILE", path)
     return path
 
 
@@ -75,7 +76,7 @@ def test_cap_is_enforced(presets_file):
     presets_file.write_text(json.dumps({
         "version": 1,
         "presets": [{"id": f"id{i}", "name": f"P{i}", "style_id": "classic"}
-                    for i in range(app._PRESETS_MAX)],
+                    for i in range(previews._PRESETS_MAX)],
     }), encoding="utf-8")
 
     response = client.post("/api/style_presets", json=_body())

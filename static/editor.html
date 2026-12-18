@@ -55,7 +55,13 @@
     flex: 1; display: flex; align-items: center; justify-content: center;
     background: #000; border-radius: 8px; overflow: hidden;
   }
-  video { max-width: 100%; max-height: 100%; width: 100%; object-fit: contain; }
+  /* Same shape and crop as the render, so overlay positions match the video. */
+  video { max-width: 100%; max-height: 100%; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; }
+
+  .le-player { display: flex; align-items: center; gap: 10px; }
+  .le-player input { flex: 1; min-width: 0; accent-color: var(--accent2); }
+  .le-player span { font-family: monospace; font-size: .8rem; color: var(--muted); white-space: nowrap; }
+  .le-player .le-btn { min-width: 46px; }
 
   /* Interactive overlay layer */
   #videoOverlay {
@@ -108,6 +114,37 @@
   /* Timeline */
   .le-timeline-wrap { width: 100%; background: #0b0e1a; border-bottom: 1px solid var(--border); height: 120px; overflow-x: auto; overflow-y: hidden; position: relative; }
   .le-timeline-wrap canvas { display: block; }
+  /* Only the lyrics table shrinks or grows; the bars keep their own height. */
+  .col-right > * { flex-shrink: 0; }
+  .col-right > .le-table-wrap { flex: 1 1 0; min-height: 160px; }
+  .col-left, .col-right { min-width: 0; min-height: 0; }
+  .video-container { min-height: 0; }
+  .le-btn { white-space: nowrap; }
+  .le-header { gap: 12px; flex-wrap: wrap; }
+  .le-toolbar { flex-wrap: wrap; justify-content: flex-end; }
+  .le-status { min-width: 0; }
+  .le-status:empty { display: none; }
+  .le-left-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .le-back { color: var(--muted); text-decoration: none; font-size: .85rem; font-weight: 600; }
+  .le-back:hover { color: var(--text); }
+  .le-look { border-bottom: 1px solid var(--border); background: var(--surface); }
+  .le-look summary { cursor: pointer; padding: 10px 22px; font-size: .85rem; font-weight: 600; user-select: none; }
+  .le-look summary span { color: var(--muted); font-weight: 400; font-size: .72rem; margin-left: 8px; }
+  .le-look-body { max-height: 34vh; overflow-y: auto; border-top: 1px solid var(--border); }
+  .le-row--now .le-text { color: var(--gold); font-weight: 600; }
+  .le-row--now .le-idx::before { content: '▶ '; color: var(--accent); }
+  .le-empty { padding: 24px; text-align: center; color: var(--muted); }
+
+  /* Narrow windows: stack the two columns and let the page scroll. */
+  @media (max-width: 900px) {
+    body { flex-direction: column; height: auto; min-height: 100vh; overflow: auto; padding: 10px; gap: 10px; }
+    .col-left, .col-right { flex: none; }
+    .video-container { flex: none; }
+    .col-right > .le-table-wrap { flex: none; max-height: 60vh; }
+    .le-look-body { max-height: none; }
+    .le-table { font-size: .8rem; }
+    .le-td, .le-th { padding: 6px; }
+  }
   .le-timeline-hint { text-align: center; font-size: .7rem; color: var(--muted); padding: 6px; background: var(--surface); border-bottom: 1px solid var(--border); }
 
   /* Table */
@@ -119,6 +156,7 @@
   .le-row--sel { background: #7c3aed18; }
   .le-row--sel td { border-left: 2px solid var(--accent2); }
   .le-idx { color: var(--muted); text-align: center; width: 30px; }
+  .le-doubt { color: var(--gold); cursor: help; }
   .le-time { color: var(--gold); font-family: monospace; cursor: pointer; }
   .le-time:hover { color: #fcd34d; }
   .le-text { max-width: 280px; word-break: break-word; }
@@ -174,11 +212,18 @@
 
   <!-- LEFT: Preview -->
   <div class="col-left">
-    <div class="le-title">▶ Preview</div>
+    <div class="le-left-head">
+      <a class="le-back" href="/">← All songs</a>
+      <div class="le-title">▶ Preview</div>
+    </div>
     <div class="video-container">
-      <video id="previewVideo" muted controls></video>
-      <audio id="previewAudio"></audio>
+      <video id="previewVideo" playsinline></video>
       <div id="videoOverlay"></div>
+    </div>
+    <div class="le-player">
+      <button id="lePlay" class="le-btn" aria-label="Play or pause" title="Play / pause (Space)">▶</button>
+      <input id="leScrub" type="range" min="0" max="0" step="0.01" value="0" aria-label="Seek">
+      <span id="leClock">0:00 / 0:00</span>
     </div>
     <div style="font-size: 0.85rem; color: var(--muted); text-align: center;">
       Tip: Drag the text on the video to move it directly. Middle-click timeline to pan.
@@ -199,8 +244,9 @@
       </div>
     </div>
 
-    <div id="leTimelineWrap" class="le-timeline-wrap"><canvas id="leTimeline"></canvas></div>
-
+    <details class="le-look">
+      <summary>🎨 Colors and style <span>applied on Re-render</span></summary>
+      <div class="le-look-body">
     <!-- Color options bar -->
     <div id="leColorBar" style="display:flex; gap:16px; align-items:center; padding:10px 22px; border-bottom:1px solid var(--border); background:var(--surface); flex-wrap:wrap;">
       <span style="color:var(--muted); font-weight:600; font-size:.72rem; letter-spacing:1.2px; text-transform:uppercase; flex-shrink:0;">Colors:</span>
@@ -226,13 +272,18 @@
     <div id="leStyleBar" class="le-style-bar">
       <span class="le-style-label">Style:</span>
       <select id="leStyleSelect" class="le-style-select" aria-label="Lyric style"></select>
-      <span class="le-style-hint">Tweaks apply on Re-render</span>
+      <span class="le-style-hint">Tweaks and animations show after Re-render</span>
       <div id="leTune" class="le-tune"></div>
     </div>
 
+      </div>
+    </details>
+
+    <div id="leTimelineWrap" class="le-timeline-wrap"><canvas id="leTimeline"></canvas></div>
+
     <div class="le-timeline-hint" style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;">
       <span>Drag segment to move · Drag edges to resize · Drag ↕ handle for Y-offset · Scroll to zoom · Click ruler to seek</span>
-      <div style="display:flex; gap:6px; align-items:center;">
+      <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
         <button id="leAddSeg" class="le-btn" title="Add segment at playhead">+ Add</button>
         <button id="leSplitSeg" class="le-btn" title="Split selected segment at playhead">✂ Split</button>
         <button id="leMergeSeg" class="le-btn" title="Merge selected segment with next">🔗 Merge</button>
@@ -265,10 +316,13 @@
       <div class="le-progress-track"><div id="leRerenderBar" class="le-progress-fill"></div></div>
       <div id="leRerenderStep" class="le-rerender-step">Starting…</div>
       <a id="leRerenderDl" class="btn-dl" href="#" download style="display:none">⬇ Download Corrected Video</a>
+      <button type="button" id="leRepost" class="btn-dl" style="display:none">Send to RepostFlow</button>
+      <div class="le-rerender-step" role="status"></div>
     </div>
   </div>
 
 <script src="/static/style_tune.js"></script>
+<script src="/static/repost.js"></script>
 <script src="/static/lyric_editor.js"></script>
 <script src="/static/lyric_editor_table.js"></script>
 <script src="/static/lyric_editor_timeline.js"></script>
@@ -285,21 +339,37 @@
 
     // Load instrumental video and full audio
     const vid = document.getElementById('previewVideo');
-    const aud = document.getElementById('previewAudio');
     const overlay = document.getElementById('videoOverlay');
-    vid.src = `/api/download/${jobId}/instrumental`;
-    aud.src = `/api/alignment_audio/${jobId}`;
+    // The preview is the job's own audio over its background, so it does not
+    // need a rendered instrumental video (optional, and cleaned up after a while).
+    vid.poster = `/api/alignment_bg/${jobId}`;
+    vid.src = `/api/alignment_audio/${jobId}`;
 
-    // Slave audio to video
-    vid.addEventListener('play', () => aud.play().catch(e=>{}));
-    vid.addEventListener('pause', () => aud.pause());
-    vid.addEventListener('seeking', () => aud.currentTime = vid.currentTime);
-    vid.addEventListener('seeked', () => aud.currentTime = vid.currentTime);
-    vid.addEventListener('ratechange', () => aud.playbackRate = vid.playbackRate);
+    const playBtn = document.getElementById('lePlay');
+    const scrub = document.getElementById('leScrub');
+    const clock = document.getElementById('leClock');
+    const mmss = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+    const showTime = () => {
+      const total = isFinite(vid.duration) ? vid.duration : 0;
+      scrub.max = total;
+      scrub.value = vid.currentTime;
+      clock.textContent = `${mmss(vid.currentTime)} / ${mmss(total)}`;
+      playBtn.textContent = vid.paused ? '▶' : '⏸';
+    };
+    ['loadedmetadata', 'timeupdate', 'play', 'pause', 'ended'].forEach(n => vid.addEventListener(n, showTime));
+    const toggle = () => { if (vid.paused) vid.play().catch(() => {}); else vid.pause(); };
+    playBtn.addEventListener('click', toggle);
+    vid.addEventListener('click', toggle);
+    scrub.addEventListener('input', () => { vid.currentTime = +scrub.value; });
 
     // Update overlay & timeline playhead continuously during playback
     vid.addEventListener('timeupdate', () => {
       renderOverlay();
+      document.querySelectorAll('#leTable .le-row').forEach(row => {
+        const seg = LE.segments[+row.dataset.i];
+        row.classList.toggle('le-row--now',
+          !!seg && vid.currentTime >= seg.start && vid.currentTime <= seg.end);
+      });
       if (window.LE_Timeline && LE_Timeline.setPlayhead) {
         LE_Timeline.setPlayhead(vid.currentTime);
       }
@@ -330,6 +400,7 @@
       const tag = document.activeElement?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       if (e.code === 'Space') {
+        if (tag === 'BUTTON') return;   // the focused button handles Space itself
         e.preventDefault();
         if (vid.paused) vid.play().catch(() => {});
         else vid.pause();
@@ -378,6 +449,7 @@
     let isDragging = false;
     let dragStartX = 0, dragStartY = 0;
     let origXOff = 0, origYOff = 0;
+    let beforeDrag = null;
     let activeSegObj = null;
     let activeOverlayEl = null;
 
@@ -395,7 +467,7 @@
       // Auto-select in timeline/table
       const idx = LE.segments.indexOf(activeSegObj);
       if (idx !== -1) LE.select(idx);
-      LE.pushUndo();
+      beforeDrag = LE._snap();
     });
 
     window.addEventListener('mousemove', (e) => {
@@ -424,6 +496,8 @@
         if (activeOverlayEl) activeOverlayEl.classList.remove('dragging');
         activeOverlayEl = null;
         activeSegObj = null;
+        if (beforeDrag === LE._snap()) return;   // clicked, not moved
+        LE.pushUndo(beforeDrag);
         LE.notify();
         if (typeof LE_Actions !== 'undefined') LE_Actions.scheduleAutoSave();
       }
@@ -441,7 +515,7 @@
       activeSegs.forEach(seg => {
         const el = document.createElement('div');
         el.className = 'overlay-text';
-        if (Array.isArray(seg.words) && seg.words.length) {
+        if (LE.wordsMatchText(seg)) {
           seg.words.forEach((w, idx) => {
             const span = document.createElement('span');
             const ws = w.start ?? seg.start;

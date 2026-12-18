@@ -24,7 +24,7 @@ if _ffmpeg_env:
 Goals:
 - Precondition audio to mono PCM WAV for stable alignment
 - Prefer programmatic Aeneas API, fallback to CLI invocation
-- Fall back to heuristic alignment if Aeneas fails entirely
+- Raise when Aeneas fails, so callers can tell
 """
 
 # Try to import Aeneas programmatic API (preferred). If it fails, we'll use CLI.
@@ -35,8 +35,6 @@ try:
     AENEAS_AVAILABLE = True
 except Exception:
     AENEAS_AVAILABLE = False
-
-# Fallback alignment removed - Aeneas is now mandatory
 
 
 def _normalize_language(lang: str) -> str:
@@ -200,8 +198,6 @@ def _distribute_words_by_audio(audio_path: str, start_ms: int, end_ms: int, toke
     return words
 
 
-# Heuristic fallback builder (used only when Aeneas fails completely)
-
 def align(audio_path, lyrics_path, output_json=None, language=None):
     """
     Align audio with lyrics using Aeneas (mandatory).
@@ -226,64 +222,6 @@ def align(audio_path, lyrics_path, output_json=None, language=None):
     os.makedirs(os.path.dirname(output_json), exist_ok=True)
 
     lang = _normalize_language(language)
-    # Internal fallback: build naive alignment if Aeneas fails
-    def _build_fallback_fragments(audio_path_local: str, lyrics_path_local: str, lang_local: str):
-        try:
-            from .audio_utils import get_duration  # lazy import
-        except Exception:
-            get_duration = None
-
-        # Read non-empty lyric lines
-        try:
-            with open(lyrics_path_local, "r", encoding="utf-8") as lf:
-                lines = [ln.strip() for ln in lf.readlines()]
-            lines = [ln for ln in lines if ln]
-        except Exception as _lf_err:
-            print(f"Fallback alignment: failed to read lyrics: {_lf_err}")
-            return []
-
-        n = len(lines)
-        if n == 0:
-            print("Fallback alignment: no lyrics lines found")
-            return []
-
-        # Determine audio duration (seconds)
-        dur = 0.0
-        try:
-            if get_duration is not None:
-                dur = float(get_duration(audio_path_local) or 0.0)
-        except Exception as _gd_err:
-            print(f"Fallback alignment: duration lookup failed: {_gd_err}")
-            dur = 0.0
-        if dur <= 0.0:
-            # Assume 1.5s per line if duration unknown
-            dur = max(1.0, n * 1.5)
-
-        # Uniformly distribute lines across duration
-        min_dur = 0.5
-        step = max(min_dur, dur / float(max(1, n)))
-        fragments = []
-        for i, txt in enumerate(lines):
-            begin = i * step
-            end = min(dur, (i + 1) * step)
-            frag = {
-                "begin": f"{begin:.3f}",
-                "end": f"{end:.3f}",
-                "lines": [txt],
-                "language": lang_local,
-                "id": f"fb{i:06d}",
-                "children": []
-            }
-            # Approximate word timings using audio energy minima when possible
-            try:
-                tokens = _tokenize_line(txt, lang_local)
-                words = _distribute_words_by_audio(audio_path_local, int(begin * 1000), int(end * 1000), tokens)
-                frag["words"] = words
-            except Exception as _w_err:
-                print(f"Fallback alignment: word timing approximation failed: {_w_err}")
-            fragments.append(frag)
-        return fragments
-
     try:
         # Precondition audio to mono PCM WAV for best results
         audio_path_abs = os.path.abspath(audio_path)
@@ -320,6 +258,8 @@ def align(audio_path, lyrics_path, output_json=None, language=None):
 
         # Prefer programmatic API when available
         ran_ok = False
+        if os.path.exists(output_json_abs):
+            os.remove(output_json_abs)
 
         # Fallback to CLI if programmatic path failed
         if not ran_ok:
@@ -348,14 +288,10 @@ def align(audio_path, lyrics_path, output_json=None, language=None):
             except Exception as e:
                 print(f"CLI Aeneas execution failed: {e}")
 
-        # If Aeneas failed entirely, build heuristic fallback
         if not ran_ok:
-            print("Aeneas alignment failed; generating heuristic fallback alignment")
-            fallback_frags = _build_fallback_fragments(audio_path_abs, lyrics_path_abs, lang)
-            enriched_data = {"fragments": fallback_frags}
-            with open(output_json_abs, "w", encoding="utf-8") as f:
-                json.dump(enriched_data, f, indent=2)
-            return output_json_abs
+            # The cascade has its own last-resort timing. Reporting evenly spaced
+            # guesses as an Aeneas result would look like a successful alignment.
+            raise RuntimeError("Aeneas produced no alignment")
 
         # Load line-level fragments produced by Aeneas
         with open(output_json_abs, "r", encoding="utf-8") as f:
@@ -372,17 +308,8 @@ def align(audio_path, lyrics_path, output_json=None, language=None):
         return output_json_abs
 
     except Exception as e:
-        # If anything goes wrong, try fallback alignment instead of failing hard
-        print(f"Aeneas alignment threw an exception: {e}. Using fallback alignment.")
-        try:
-            fb = _build_fallback_fragments(audio_path, lyrics_path, lang)
-            with open(output_json, "w", encoding="utf-8") as f:
-                json.dump({"fragments": fb}, f, indent=2)
-            return output_json
-        except Exception as _final_err:
-            print(f"Fallback alignment also failed: {_final_err}")
-            raise
-
+        print(f"Aeneas alignment failed: {e}")
+        raise
 
 
 def parse_alignment_json(json_path):

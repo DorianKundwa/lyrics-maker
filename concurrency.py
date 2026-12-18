@@ -19,9 +19,12 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sys
 import threading
 from contextlib import contextmanager
 from typing import Callable, Iterator, TypeVar
+
+import resources
 
 TR = TypeVar("TR")
 
@@ -81,6 +84,10 @@ def align_stage() -> Iterator[None]:
 
 def _run_in_slot(kind: str, fn: Callable[..., TR], args: tuple, kwargs: dict) -> TR:
     with _slot(kind):
+        # Only once something else has loaded torch: importing it here is slow.
+        torch = sys.modules.get("torch")
+        if kind == "align" and torch is not None:
+            torch.set_num_threads(resources.model_threads())
         return fn(*args, **kwargs)
 
 

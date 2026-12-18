@@ -10,24 +10,24 @@ try:
 except Exception:  # pragma: no cover - package used outside the app root
     from contextlib import nullcontext as align_stage
 
-# WhisperX is the default: its word times come from the transcript, so a track
-# that opens slowly and then switches to fast rap does not drag every later
-# lyric line out of sync the way a monotonic CTC alignment can. Forced
-# alignment stays available explicitly, and as a fallback if WhisperX fails.
-DEFAULT_ENGINE = "whisperx"
+# Combo is the default: it places the supplied lyrics directly on the vocal and
+# re-checks only the lines it doubts. It timed more words correctly than
+# WhisperX on every English and Spanish benchmark song (see README). WhisperX
+# stays available explicitly, and as a fallback if the others fail.
+DEFAULT_ENGINE = "combo"
 
 _ENGINE_ORDER = {
     "whisperx": ("whisperx", "combo", "forced"),
     "combo": ("combo", "forced", "whisperx"),
     "forced": ("forced", "whisperx"),
-    "auto": ("whisperx", "combo", "forced"),
+    "auto": ("combo", "forced", "whisperx"),
 }
 
 _ENGINE_LABELS = {"whisperx": "WhisperX", "combo": "Combo", "forced": "Forced"}
 
 
 def _engine() -> str:
-    """Alignment engine choice: whisperx (default), combo, forced, auto."""
+    """Alignment engine choice: combo (default), whisperx, forced, auto."""
     return os.environ.get("LYRIC_ALIGN_ENGINE", DEFAULT_ENGINE).strip().lower()
 
 
@@ -56,7 +56,7 @@ def align(audio_path: str, lyrics_path: str, output_json: str = None, language: 
     Unified alignment function.
 
     Tries the engines in the order selected by LYRIC_ALIGN_ENGINE
-    (default: WhisperX -> combo -> forced), then Aeneas and finally the
+    (default: combo -> forced -> WhisperX), then Aeneas and finally the
     heuristic fallback. Returns the path to the generated JSON file.
 
     The whole cascade holds the alignment slot, so two jobs never load or run

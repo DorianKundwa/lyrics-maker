@@ -12,20 +12,21 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 import app  # noqa: E402
+import previews  # noqa: E402
 import processor  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 
 @pytest.fixture
 def preview_env(tmp_path, monkeypatch):
-    monkeypatch.setattr(app, "PREVIEW_DIR", tmp_path)
-    monkeypatch.setattr(app, "_preview_locks", {})
-    monkeypatch.setattr(app, "_preview_waiting", 0)
-    monkeypatch.setattr(app, "_preview_pruned", False)
+    monkeypatch.setattr(previews, "PREVIEW_DIR", tmp_path)
+    monkeypatch.setattr(previews, "_preview_locks", {})
+    monkeypatch.setattr(previews, "_preview_waiting", 0)
+    monkeypatch.setattr(previews, "_preview_pruned", False)
     bg = tmp_path / "_assets" / "sample_bg.jpg"
     bg.parent.mkdir(parents=True)
     bg.write_bytes(b"img")
-    monkeypatch.setattr(app, "_preview_assets", lambda: bg)
+    monkeypatch.setattr(previews, "_preview_assets", lambda: bg)
     return tmp_path
 
 
@@ -183,8 +184,8 @@ def test_bad_preview_names_are_not_served(preview_env, bad):
 
 
 def test_queue_cap_rejects_extra_renders(preview_env, rendered, monkeypatch):
-    monkeypatch.setattr(app, "_PREVIEW_MAX_QUEUED", 2)
-    monkeypatch.setattr(app, "_preview_waiting", 2)
+    monkeypatch.setattr(previews, "_PREVIEW_MAX_QUEUED", 2)
+    monkeypatch.setattr(previews, "_preview_waiting", 2)
     response = client.post("/api/style_preview", json=_body())
     assert response.status_code == 429
     assert "queued" in response.json()["error"]
@@ -192,7 +193,7 @@ def test_queue_cap_rejects_extra_renders(preview_env, rendered, monkeypatch):
 
 
 def test_pruning_removes_scratch_old_versions_and_excess(preview_env, monkeypatch):
-    monkeypatch.setattr(app, "_PREVIEW_MAX_FILES", 3)
+    monkeypatch.setattr(previews, "_PREVIEW_MAX_FILES", 3)
 
     tmp_dir = preview_env / "tmp"
     tmp_dir.mkdir()
@@ -218,7 +219,7 @@ def test_pruning_removes_scratch_old_versions_and_excess(preview_env, monkeypatc
         path.write_bytes(b"mp4" * 2000)
         os.utime(path, (9_000 + index, 9_000 + index))
 
-    app._prune_style_previews(now=10_000)
+    previews._prune_style_previews(now=10_000)
 
     assert not stale.exists()
     assert fresh.exists()
@@ -235,7 +236,7 @@ def test_pruning_clears_the_legacy_flat_layout(preview_env):
     legacy_bg = preview_env / "_sample_bg.jpg"
     legacy_bg.write_bytes(b"img")
 
-    app._prune_style_previews(now=2_000)
+    previews._prune_style_previews(now=2_000)
 
     assert not legacy_clip.exists()
     assert not legacy_bg.exists()
@@ -247,28 +248,28 @@ def test_pruning_drops_tiny_junk_clips(preview_env):
     junk = version / ("v1-" + "a" * 20 + ".mp4")
     junk.write_bytes(b"x")
 
-    app._prune_style_previews(now=2_000)
+    previews._prune_style_previews(now=2_000)
 
     assert not junk.exists()
 
 
 def test_key_is_stable_and_versioned():
     payload = {"style": "classic", "font": "Arial", "size": 72}
-    assert app._style_preview_key(payload) == app._style_preview_key(dict(payload))
-    assert re.fullmatch(r"[0-9a-f]{20}", app._style_preview_key(payload))
+    assert previews._style_preview_key(payload) == previews._style_preview_key(dict(payload))
+    assert re.fullmatch(r"[0-9a-f]{20}", previews._style_preview_key(payload))
 
 
 def test_backdrop_is_valid_and_rebuilt_when_corrupt(tmp_path, monkeypatch):
     from PIL import Image
 
-    monkeypatch.setattr(app, "PREVIEW_DIR", tmp_path)
-    bg = app._preview_assets()
+    monkeypatch.setattr(previews, "PREVIEW_DIR", tmp_path)
+    bg = previews._preview_assets()
     assert bg == tmp_path / "_assets" / "sample_bg.jpg"
     with Image.open(bg) as image:
         image.verify()
 
     bg.write_bytes(b"not a jpeg")
-    rebuilt = app._preview_assets()
+    rebuilt = previews._preview_assets()
     assert rebuilt == bg
     with Image.open(bg) as image:
         image.verify()
@@ -324,7 +325,8 @@ def test_render_removes_a_partial_file_when_ffmpeg_fails(monkeypatch, tmp_path):
 
 
 def test_picker_markup_is_accessible():
-    html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+    html = "".join((ROOT / "static" / name).read_text(encoding="utf-8")
+                   for name in ("index.html", "app.js", "app.css"))
     assert 'aria-live="polite"' in html
     assert 'aria-label="Sample render of the selected lyric style"' in html
     assert 'role="group"' in html
