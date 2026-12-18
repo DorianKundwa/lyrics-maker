@@ -1779,6 +1779,60 @@ previewMediaClear?.addEventListener('click', () => {
   if (previewMediaToggle) previewMediaToggle.checked = false;
   scheduleStylePreview(0);
 });
+// The artwork chosen in step 3 (upload or gallery) becomes the sample backdrop
+// and sets the upcoming-word colour from its dominant hue.
+function dominantAccent(file) {
+  return new Promise(resolve => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      const canvas = document.createElement('canvas');
+      canvas.width = 64; canvas.height = 36;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(img, 0, 0, 64, 36);
+      const px = ctx.getImageData(0, 0, 64, 36).data;
+      const bins = Array.from({ length: 12 }, () => ({ w: 0, x: 0, y: 0 }));
+      for (let i = 0; i < px.length; i += 4) {
+        const r = px[i] / 255, g = px[i + 1] / 255, b = px[i + 2] / 255;
+        const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
+        const sat = max ? d / max : 0;
+        if (d < 0.08 || max < 0.2) continue;       // skip greys and near-black
+        let h = max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+        h = ((h * 60) + 360) % 360;
+        const weight = sat * max;
+        const bin = bins[Math.floor(h / 30) % 12];
+        bin.w += weight;
+        bin.x += Math.cos(h * Math.PI / 180) * weight;
+        bin.y += Math.sin(h * Math.PI / 180) * weight;
+      }
+      const best = bins.reduce((a, b) => (b.w > a.w ? b : a));
+      if (best.w < 1) { resolve(null); return; }    // greyscale art: keep current colour
+      const hue = (Math.atan2(best.y, best.x) * 180 / Math.PI + 360) % 360;
+      // Fixed vivid, light tone so words stay readable over the artwork.
+      const s = 0.85, l = 0.62;
+      const k = n => (n + hue / 30) % 12;
+      const a = s * Math.min(l, 1 - l);
+      const f = n => Math.round(255 * (l - a * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1))));
+      resolve('#' + [f(0), f(8), f(4)].map(v => v.toString(16).padStart(2, '0')).join(''));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); resolve(null); };
+    img.src = url;
+  });
+}
+
+document.getElementById('background')?.addEventListener('change', async event => {
+  const file = event.target.files && event.target.files[0];
+  if (!file) return;
+  const accent = await dominantAccent(file);
+  const upcoming = document.getElementById('upcoming_color');
+  if (accent && upcoming) {
+    upcoming.value = accent;
+    upcoming.dispatchEvent(new Event('input'));    // refreshes the style-card swatches
+  }
+  uploadPreviewMedia(file);                        // also re-renders the sample
+});
+
 ['active_color', 'upcoming_color', 'sung_color']
   .forEach(id => document.getElementById(id)?.addEventListener('input', () => scheduleStylePreview(700)));
 
