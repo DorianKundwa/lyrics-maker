@@ -1,0 +1,6 @@
+edo.ttf and nedo.ttf
+
+The font files state: "2006 Vic Fieger" (names "Edo" 1.0 and "NEDO" 1.1).
+They carry no embedded licence text, and no licence file came with this repo.
+Unlike the other bundled fonts, their redistribution terms are unverified:
+check the author's terms before redistributing them.

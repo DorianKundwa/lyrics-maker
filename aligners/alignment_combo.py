@@ -30,6 +30,8 @@ import threading
 from pathlib import Path
 from typing import Callable, List, Optional
 
+import resources
+
 from .alignment_whisperx import _dp_match
 from .forced_align_mms import (
     MIN_LINE_DUR,
@@ -275,7 +277,8 @@ def _whisper_model():
                 except Exception:
                     pass
                 _WHISPER_MODEL = WhisperModel(
-                    size, device=device, compute_type=compute_type
+                    size, device=device, compute_type=compute_type,
+                    cpu_threads=resources.model_threads(),
                 )
     return _WHISPER_MODEL
 
@@ -420,8 +423,41 @@ def align_lyrics(
     if not lines:
         raise ValueError(f"no lyrics found in {lyrics_path}")
 
+    def guess_language() -> Optional[str]:
+        # The lyrics are the most reliable language signal; isolated vocals are
+        # sparse and can be misdetected (Spanish singing read as English).
+        # langdetect is optional.
+        if language:
+            return language
+        try:
+            from .alignment_whisperx import _detect_language_from_text
+
+            found = _detect_language_from_text(" ".join(lines)) or None
+            if found:
+                print(f"[combo] Language from lyrics: {found}")
+            return found
+        except Exception as exc:
+            print(f"[combo] Lyrics language detection failed: {exc}")
+            return None
+
+    def load_transcriber():
+        try:
+            return _build_transcriber(audio_path, guess_language())
+        except Exception as exc:
+            print(f"[combo] Whisper repair unavailable ({exc}); keeping forced timings.")
+            return None
+
     if forced_fn is None:
-        forced_fn = lambda: forced_align_words(audio_path, lines)
+        # One transcript of the whole song, so a slipped alignment can be caught.
+        transcriber = transcriber or load_transcriber()
+        heard = None
+        if transcriber is not None:
+            print("[combo] Listening to the song to check the timing...")
+            try:
+                heard = transcriber(0.0, 24 * 3600.0)
+            except Exception as exc:
+                print(f"[combo] Could not check the timing ({exc}).")
+        forced_fn = lambda: forced_align_words(audio_path, lines, heard=heard)
 
     print(f"[combo] Forced-aligning {len(lines)} lines with MMS_FA...")
     fragments = forced_fn()
@@ -430,23 +466,7 @@ def align_lyrics(
 
     repairs = 0
     if any(_needs_repair(fragment) for fragment in fragments):
-        if transcriber is None:
-            if not language:
-                # The lyrics are the most reliable language signal; isolated
-                # vocals are sparse and can be misdetected (Spanish singing read
-                # as English). langdetect is optional.
-                try:
-                    from .alignment_whisperx import _detect_language_from_text
-
-                    language = _detect_language_from_text(" ".join(lines)) or None
-                    if language:
-                        print(f"[combo] Language from lyrics: {language}")
-                except Exception as exc:
-                    print(f"[combo] Lyrics language detection failed: {exc}")
-            try:
-                transcriber = _build_transcriber(audio_path, language)
-            except Exception as exc:
-                print(f"[combo] Whisper repair unavailable ({exc}); keeping forced timings.")
+        transcriber = transcriber or load_transcriber()
         if transcriber is not None:
             print(f"[combo] Re-checking flagged lines with Whisper ({MAX_REPAIRS} max)...")
             repairs = repair_fragments(fragments, transcriber, duration)

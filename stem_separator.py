@@ -1,3 +1,4 @@
+import hashlib
 import os
 import sys
 import subprocess
@@ -5,6 +6,8 @@ import shutil
 from pathlib import Path
 from typing import Optional
 
+import progress
+import resources
 from concurrency import render_timeout
 
 # Permanent directory for Demucs / PyTorch model weights.
@@ -83,6 +86,7 @@ def _separate_with_demucs(
     # downloaded once and reused on all future jobs.
     env = os.environ.copy()
     env["TORCH_HOME"] = str(_MODEL_CACHE)
+    env["OMP_NUM_THREADS"] = env["MKL_NUM_THREADS"] = str(resources.model_threads())
 
     # demucs outputs to out_dir / <model> / base_name / {vocals.wav, no_vocals.wav}
     cmd = _demucs_exec() + [
@@ -91,7 +95,12 @@ def _separate_with_demucs(
     ]
     timeout = render_timeout()
     try:
-        result = subprocess.run(cmd, capture_output=True, env=env, timeout=timeout)
+        if progress.current():
+            # One bar per sub-model per shift: the fine-tuned model has four.
+            passes = 4 * 2 if model.endswith("_ft") else 1
+            result = progress.run_demucs(cmd, passes, timeout, env)
+        else:
+            result = subprocess.run(cmd, capture_output=True, env=env, timeout=timeout)
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError(f"timed out after {int(timeout // 60)} minutes") from exc
     if result.returncode != 0:
@@ -108,6 +117,69 @@ def _separate_with_demucs(
     shutil.copy(i_path, inst_out)
     shutil.rmtree(Path(out_dir) / model, ignore_errors=True)
     return vocals_out, inst_out
+
+
+# Separating a song is the slowest step, so its stems are kept for next time.
+_STEM_CACHE = _BASE_DIR / ".stem_cache"
+
+
+def _stem_cache_bytes() -> int:
+    try:
+        return int(float(os.environ.get("LYRIC_STEM_CACHE_GB", "3")) * 1024 ** 3)
+    except ValueError:
+        return 3 * 1024 ** 3
+
+
+def _cache_entry(audio_path: str, quality: str) -> Path:
+    digest = hashlib.sha256()
+    with open(audio_path, "rb") as source:
+        while block := source.read(1 << 20):
+            digest.update(block)
+    return _STEM_CACHE / f"{digest.hexdigest()[:32]}_{normalise_quality(quality)}"
+
+
+def _link_or_copy(source: Path, target: Path) -> None:
+    target.unlink(missing_ok=True)
+    try:
+        os.link(source, target)  # same disk: instant and takes no extra space
+    except OSError:
+        shutil.copy(source, target)
+
+
+def cached_stems(audio_path: str, quality: str, out_dir: str) -> Optional[tuple[str, str]]:
+    """(vocals, instrumental) in `out_dir` if this exact audio was separated before."""
+    try:
+        entry = _cache_entry(str(audio_path), quality)
+        stored = (entry / "vocals.wav", entry / "instrumental.wav")
+        if not all(path.is_file() for path in stored):
+            return None
+        os.makedirs(out_dir, exist_ok=True)
+        base = Path(audio_path).stem
+        vocals = Path(out_dir) / f"{base}_vocals.wav"
+        instrumental = Path(out_dir) / f"{base}_instrumental.wav"
+        _link_or_copy(stored[0], vocals)
+        _link_or_copy(stored[1], instrumental)
+        os.utime(entry)  # most recently used is evicted last
+        return str(vocals), str(instrumental)
+    except OSError as exc:
+        print(f"Could not reuse separated stems: {exc}")
+        return None
+
+
+def remember_stems(audio_path: str, quality: str, vocals: str, instrumental: str) -> None:
+    """Keep a good pair of stems, dropping the oldest once over the size limit."""
+    try:
+        entry = _cache_entry(str(audio_path), quality)
+        entry.mkdir(parents=True, exist_ok=True)
+        _link_or_copy(Path(vocals), entry / "vocals.wav")
+        _link_or_copy(Path(instrumental), entry / "instrumental.wav")
+        used = 0
+        for old in sorted(_STEM_CACHE.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
+            used += sum(f.stat().st_size for f in old.iterdir())
+            if used > _stem_cache_bytes():
+                shutil.rmtree(old, ignore_errors=True)
+    except OSError as exc:
+        print(f"Could not keep the separated stems: {exc}")
 
 
 def separate_audio(

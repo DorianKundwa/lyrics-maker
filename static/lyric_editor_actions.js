@@ -14,10 +14,13 @@
   let _autoSaveTimer = null;
   let _rerenderJobId = null;
   let _pollActive    = false;
+  let _editCount     = 0;   // bumped by every edit
+  let _savedCount    = 0;   // edit count covered by the last successful save
 
   // ── Auto-save (4 s debounce) ─────────────────────────────────────────────────
 
   function scheduleAutoSave() {
+    _editCount++;
     clearTimeout(_autoSaveTimer);
     _setStatus('Unsaved changes…', 'pending');
     _autoSaveTimer = setTimeout(save, 4000);
@@ -25,32 +28,68 @@
 
   // ── Save → PATCH /alignment/<job_id> ─────────────────────────────────────────
 
+  function _payload() {
+    return JSON.stringify({
+      segments:       LE.segments,
+      active_color:   LE.activeColor   || '#FFFFFF',
+      upcoming_color: LE.upcomingColor || '#FF0000',
+      sung_color:     LE.sungColor     || '#FFFFFF',
+      lyric_style:    LE.lyricStyle    || 'classic',
+      style_options:  LE.styleOptions  || {},
+    });
+  }
+
+  function _patch(extra) {
+    return fetch(`/alignment/${LE.jobId}`, {
+      method:  'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body:    _payload(),
+      ...extra,
+    });
+  }
+
+  /** Resolves to true only when the server has the current segments. */
   async function save() {
     clearTimeout(_autoSaveTimer);
-    if (!LE.jobId || !LE.segments.length) return;
+    if (!LE.jobId) return false;
+    if (!LE.segments.length) {
+      _setStatus('Nothing to save: add at least one line', 'err');
+      return false;
+    }
 
+    const covered = _editCount;
     _setStatus('Saving…', 'pending');
     try {
-      const res = await fetch(`/alignment/${LE.jobId}`, {
-        method:  'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body:    JSON.stringify({
-          segments:       LE.segments,
-          active_color:   LE.activeColor   || '#FFFFFF',
-          upcoming_color: LE.upcomingColor || '#FF0000',
-          sung_color:     LE.sungColor     || '#FFFFFF',
-          lyric_style:    LE.lyricStyle    || 'classic',
-          style_options:  LE.styleOptions  || {},
-        }),
-      });
+      const res = await _patch();
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      _setStatus('Saved ✓', 'ok');
-      setTimeout(() => _setStatus('', ''), 3000);
+      _savedCount = covered;
+      if (_editCount === covered) {
+        _setStatus('Saved ✓', 'ok');
+        setTimeout(() => { if (_editCount === covered) _setStatus('', ''); }, 3000);
+      }
+      return true;
     } catch (err) {
       _setStatus('Save failed ✗', 'err');
       console.error('[LE] save:', err);
+      return false;
     }
   }
+
+  // Closing the tab inside the 4 s debounce used to drop the last edits.
+  function _flushOnLeave() {
+    if (_editCount === _savedCount || !LE.jobId || !LE.segments.length) return false;
+    // keepalive requests survive the page, but only up to 64 KB.
+    _patch({ keepalive: true }).catch(() => {});
+    return true;
+  }
+
+  window.addEventListener('pagehide', _flushOnLeave);
+  window.addEventListener('beforeunload', e => {
+    if (_flushOnLeave() && _payload().length > 60000) {
+      e.preventDefault();
+      e.returnValue = '';
+    }
+  });
 
   // ── Re-render → POST /rerender/<job_id> ──────────────────────────────────────
 
@@ -60,9 +99,13 @@
     const btn = document.getElementById('leRerender');
     if (btn) btn.disabled = true;
 
-    await save();   // always persist first
-
     _showRerenderPanel();
+    // Re-rendering after a failed save would quietly use the old lines.
+    if (!(await save())) {
+      _setRerenderProgress(0, '⚠ Could not save your changes, so nothing was re-rendered.');
+      if (btn) btn.disabled = false;
+      return;
+    }
     _setRerenderProgress(5, 'Queuing re-render…');
 
     try {
@@ -84,6 +127,13 @@
       if (!_pollActive) break;
       try {
         const res  = await fetch(`/rerender_status/${_rerenderJobId}`);
+        if (res.status === 404) {
+          _pollActive = false;
+          _setRerenderProgress(0, '⚠ The server no longer knows this re-render. Start it again.');
+          const btn = document.getElementById('leRerender');
+          if (btn) btn.disabled = false;
+          return;
+        }
         const data = await res.json();
 
         _setRerenderProgress(data.progress || 0, data.step || 'Working…');
@@ -95,6 +145,11 @@
           if (dl && data.download_url) {
             dl.href = data.download_url;
             dl.style.display = 'inline-flex';
+          }
+          const repost = document.getElementById('leRepost');
+          if (repost) {
+            repost.dataset.repost = LE.jobId;
+            repost.style.display = 'inline-flex';
           }
           const btn = document.getElementById('leRerender');
           if (btn) btn.disabled = false;
@@ -119,6 +174,7 @@
     const btn = document.getElementById('leRealign');
     if (btn) btn.disabled = true;
     _setStatus(`Aligning (${engine})…`, 'pending');
+    clearTimeout(_autoSaveTimer);   // an older draft must not land on the result
     try {
       const res = await fetch(`/api/realign/${LE.jobId}`, {
         method: 'POST',
@@ -127,13 +183,16 @@
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      if (!data.segments?.length) throw new Error('no lines came back; nothing was changed');
       LE.pushUndo();
       LE.segments = data.segments || [];
       LE.selectedIndex = LE.segments.length ? 0 : -1;
       LE.notify();
+      _savedCount = _editCount;   // the server stored this result itself
       _setStatus(`Aligned (${engine}) ✓`, 'ok');
       setTimeout(() => _setStatus('', ''), 3000);
     } catch (err) {
+      if (_editCount !== _savedCount) await save();
       _setStatus(`Align failed: ${err.message}`, 'err');
       console.error('[LE] realign:', err);
     } finally {
@@ -164,6 +223,7 @@
     LE._redoStack       = [];
     LE.selectedIndex    = -1;
     LE._syncUndoBtns();
+    _editCount = _savedCount = 0;
 
     // Hide re-render panel from previous run
     const rrPanel = document.getElementById('leRerenderPanel');
@@ -209,8 +269,15 @@
 
     } catch (err) {
       console.warn('[LE] Could not load alignment:', err);
-      const panel = document.getElementById('editorPanel');
-      if (panel) panel.style.display = 'none';
+      ['leSave', 'leRerender', 'leReset', 'leRealign', 'leAddSeg', 'leSplitSeg',
+       'leMergeSeg', 'leDelSeg', 'leShiftBack', 'leShiftFwd']
+        .forEach(id => { const b = document.getElementById(id); if (b) b.disabled = true; });
+      const table = document.getElementById('leTable');
+      if (table) {
+        table.innerHTML = '<p class="le-empty">No lyrics to edit for this song yet. '
+          + 'If it is still rendering, reload this page when it finishes. '
+          + '<a href="/" style="color:inherit">Back to all songs</a></p>';
+      }
     }
   }
 

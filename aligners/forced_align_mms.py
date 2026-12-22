@@ -20,6 +20,7 @@ import os
 import re
 import threading
 import unicodedata
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import List, Optional, Sequence
 
@@ -28,6 +29,8 @@ SILENCE_MIN_SEC = 1.2    # a quiet stretch this long separates two sung sections
 SILENCE_REL_DB = -35.0   # quiet = this far below the stem's loudest moment
 MAX_SEC_PER_WORD = 2.0   # a word taking longer than this means the line is misplaced
 DUPLICATE_REPEAT_SEC = 0.6  # the same line twice within this window is a mapping error
+DRIFT_SEC = 3.0          # a line this far from where it was heard has slipped
+SECTION_MIN_SEC = 8.0    # shortest stretch that is re-aligned on its own
 
 _FALLBACK_DIR = Path(__file__).resolve().parent / "alignments"
 
@@ -194,7 +197,58 @@ def flag_fragments(fragments: List[dict], breaks: Sequence[tuple]) -> int:
 # Alignment
 # ---------------------------------------------------------------------------
 
-def _align_all(audio_path, lines: List[str]):
+def drifted_sections(line_words: List[List[str]], times: list, heard: List[dict],
+                     duration: float) -> Optional[List[tuple]]:
+    """Fences for re-aligning a song whose whole-song alignment slipped.
+
+    Fast or repetitive singing can make forced alignment run many seconds ahead
+    of the voice and then stretch one line to catch up. A speech transcript is
+    poor at exact word times but never slips like that, so it says roughly where
+    lines begin. Returns ``(first_line, end_line, start_sec, end_sec)`` tuples,
+    or None when the alignment agrees with what was heard.
+    """
+    lyric = [(normalize_word(w), i, j) for i, words in enumerate(line_words)
+             for j, w in enumerate(words)]
+    spoken = [(normalize_word(w["word"]), float(w["start"]), float(w["end"])) for w in heard]
+    spoken = [s for s in spoken if s[0]]
+    matcher = SequenceMatcher(None, [w[0] for w in lyric], [s[0] for s in spoken], autojunk=False)
+
+    offsets = []                      # index of each line's first word in `times`
+    total = 0
+    for words in line_words:
+        offsets.append(total)
+        total += len(words)
+
+    anchors: dict = {}                # line -> heard start of that line
+    errors: dict = {}                 # line -> forced minus heard, per matched word
+    for block in matcher.get_matching_blocks():
+        if block.size < 3:            # one or two common words match anywhere
+            continue
+        for k in range(block.size):
+            _, line, word = lyric[block.a + k]
+            at = spoken[block.b + k][1]
+            forced = times[offsets[line] + word]
+            if forced is not None:
+                errors.setdefault(line, []).append(forced[0] - at)
+            if word <= 2:
+                anchors.setdefault(line, max(0.0, at - 0.25 * word))
+
+    slipped = sum(1 for e in errors.values() if abs(sorted(e)[len(e) // 2]) > DRIFT_SEC)
+    if slipped < 2:
+        return None
+
+    fences = [(0, 0.0)]
+    for line, at in sorted(anchors.items()):
+        if line > fences[-1][0] and at - fences[-1][1] >= SECTION_MIN_SEC:
+            fences.append((line, at))
+    last = min(duration, spoken[-1][2] + 3.0)
+    return [
+        (line, end_line, max(0.0, at - 0.5), min(duration, end_at + 0.3))
+        for (line, at), (end_line, end_at) in zip(fences, fences[1:] + [(len(line_words), last)])
+    ]
+
+
+def _align_all(audio_path, lines: List[str], heard: Optional[List[dict]] = None):
     """Return per-line word times, per-word confidence, and the audio duration."""
     import torch
 
@@ -219,26 +273,51 @@ def _align_all(audio_path, lines: List[str]):
 
     wav = load_waveform(audio_path)
     breaks = detect_silences(wav, bundle.sample_rate)
+    # A GPU when there is one (the Colab worker); this changes nothing on CPU.
+    device = "cuda" if torch.cuda.is_available() else "cpu"
     with torch.inference_mode():
-        emission, _ = model(wav)
+        emission, _ = model.to(device)(wav.to(device))
 
     aligner = bundle.get_aligner()
-    spans = aligner(emission[0], tokens_per_word)  # one TokenSpan list per word
-
+    frames = emission[0].cpu()
     seconds_per_frame = wav.shape[1] / emission.shape[1] / bundle.sample_rate
-    times: List[Optional[List[float]]] = []
-    confs: List[float] = []
-    for chunk in spans:
-        if not chunk:
-            times.append(None)
-            confs.append(0.0)
-            continue
-        start = chunk[0].start * seconds_per_frame
-        end = chunk[-1].end * seconds_per_frame
-        times.append([start, max(start + 0.02, end)])
-        confs.append(float(sum(s.score for s in chunk) / len(chunk)))
-
     duration = wav.shape[1] / bundle.sample_rate
+
+    def place(tokens, first: int, last: int):
+        """Align `tokens` inside frames [first, last): word times and confidences."""
+        times: List[Optional[List[float]]] = []
+        confs: List[float] = []
+        for chunk in aligner(frames[first:last], tokens):  # one TokenSpan list per word
+            if not chunk:
+                times.append(None)
+                confs.append(0.0)
+                continue
+            start = (first + chunk[0].start) * seconds_per_frame
+            end = (first + chunk[-1].end) * seconds_per_frame
+            times.append([start, max(start + 0.02, end)])
+            confs.append(float(sum(s.score for s in chunk) / len(chunk)))
+        return times, confs
+
+    times, confs = place(tokens_per_word, 0, len(frames))
+
+    sections = drifted_sections(line_words, times, heard, duration) if heard else None
+    if sections:
+        try:
+            fenced_times: list = []
+            fenced_confs: list = []
+            for first_line, end_line, start, end in sections:
+                before = sum(len(w) for w in line_words[:first_line])
+                after = sum(len(w) for w in line_words[:end_line])
+                part = place(tokens_per_word[before:after],
+                             int(start / seconds_per_frame),
+                             int(end / seconds_per_frame) + 1)
+                fenced_times += part[0]
+                fenced_confs += part[1]
+            times, confs = fenced_times, fenced_confs
+            print(f"[forced] The timing had slipped; re-aligned in {len(sections)} sections.")
+        except Exception as exc:  # e.g. more lyrics than a section can hold
+            print(f"[forced] Could not re-align by section ({exc}); keeping the first pass.")
+
     return line_words, times, confs, duration, breaks
 
 
@@ -274,9 +353,15 @@ def _fill_missing(times: List[Optional[List[float]]], lo: float, hi: float) -> L
     return out  # type: ignore[return-value]
 
 
-def align_words(audio_path, lines: List[str]) -> List[dict]:
-    """Align every lyric line and return fragment dicts in the shared schema."""
-    line_words, flat_times, confs, duration, breaks = _align_all(audio_path, lines)
+def align_words(audio_path, lines: List[str], heard: Optional[List[dict]] = None) -> List[dict]:
+    """Align every lyric line and return fragment dicts in the shared schema.
+
+    `heard` is an optional speech transcript of the same audio, used to catch and
+    repair an alignment that slipped.
+    """
+    line_words, flat_times, confs, duration, breaks = (
+        _align_all(audio_path, lines, heard) if heard else _align_all(audio_path, lines)
+    )
 
     fragments: List[dict] = []
     prev_end = 0.0

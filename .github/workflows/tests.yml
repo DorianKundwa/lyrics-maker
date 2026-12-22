@@ -1,0 +1,21 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.9"
+          enable-cache: true
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      # CPU wheels: the default Linux torch build pulls gigabytes of CUDA.
+      - run: uv venv && uv pip install --torch-backend cpu -r requirements.lock
+      - run: uv run --no-project python -m pytest -q

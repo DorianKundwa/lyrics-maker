@@ -81,7 +81,7 @@ def test_finished_rerender_records_are_pruned(monkeypatch, tmp_path):
     output.write_bytes(b"mp4")
     now = time.time()
     monkeypatch.setattr(app, "_rerender_jobs", {
-        "old": {"status": "complete", "output_path": str(output), "finished_at": now - 7200},
+        "old": {"status": "complete", "output_path": str(output), "finished_at": now - app.RERENDER_RETENTION_SECONDS - 1},
         "fresh": {"status": "complete", "output_path": str(output), "finished_at": now},
         "gone": {"status": "complete", "output_path": str(tmp_path / "missing.mp4"), "finished_at": now},
         "busy": {"status": "running", "finished_at": now - 7200},

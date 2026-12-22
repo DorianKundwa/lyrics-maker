@@ -30,6 +30,8 @@ import unicodedata
 from difflib import SequenceMatcher
 from typing import List, Optional, Tuple
 
+import resources
+
 try:
     from .config import ALIGN_DIR
     from .audio_utils import convert_to_wav, get_duration
@@ -101,7 +103,8 @@ def _detect_language_from_text(text: str) -> Optional[str]:
     if not text or not text.strip():
         return None
     try:
-        from langdetect import detect  # type: ignore
+        from langdetect import DetectorFactory, detect  # type: ignore
+        DetectorFactory.seed = 0   # otherwise short texts vary between runs
         return detect(text.strip())
     except Exception:
         pass
@@ -125,8 +128,12 @@ def _detect_language_from_text(text: str) -> Optional[str]:
 # ---------------------------------------------------------------------------
 
 def _norm_word(w: str) -> str:
-    w = unicodedata.normalize("NFKD", w).encode("ascii", "ignore").decode("ascii")
-    return re.sub(r"[^a-z0-9]", "", w.lower())
+    """Lowercase letters and digits of any script, without accents."""
+    w = unicodedata.normalize("NFKD", str(w or "").lower())
+    # Only the general accent block is dropped; vowel signs in other scripts
+    # (and Japanese voicing marks) change the word and stay.
+    w = unicodedata.normalize("NFC", re.sub(r"[\u0300-\u036f]", "", w))
+    return "".join(ch for ch in w if unicodedata.category(ch)[0] in "LMN")
 
 
 _CJK_LANGS = {"zh", "ja", "ko", "th"}
@@ -678,6 +685,9 @@ def _map_asr_words_to_lyrics(
         fragments.append({
             "begin": f"{f_begin:.3f}",
             "end":   f"{f_end:.3f}",
+            # What _needs_mms_repair looks at: how much of the line was heard.
+            "match_ratio": round(sum(mf) / len(mf), 3),
+            "interpolated": not any(mf),
             "lines": [line],
             "words": [
                 {"text": w["text"], "start": round(w["start"], 3), "end": round(w["end"], 3)}
@@ -772,7 +782,7 @@ def _heuristic_align(
         })
 
     with open(output_json, "w", encoding="utf-8") as f:
-        json.dump({"fragments": fragments}, f, indent=2, ensure_ascii=False)
+        json.dump({"fragments": fragments, "engine": "heuristic"}, f, indent=2, ensure_ascii=False)
     return output_json
 
 
@@ -802,6 +812,13 @@ def align(
 
     with open(lyrics_path, "r", encoding="utf-8") as f:
         lyric_lines = [ln.strip() for ln in f if ln.strip()]
+
+    if not lang:
+        # The lyrics say what language is sung far more reliably than a model
+        # listening to an instrumental intro.
+        lang = _normalize_language(_detect_language_from_text(" ".join(lyric_lines)))
+        if lang:
+            print(f"[whisperx] Language from lyrics: {lang}")
 
     # _lang_for_tokenize will be updated to the detected language after transcription
     _lang_for_tokenize = lang or "en"
@@ -922,7 +939,7 @@ def align(
 
         print("[whisperx] Transcribing (language auto-detected from audio)...")
         # Pass lang only if we have a reliable hint; otherwise let Whisper detect freely
-        transcribe_kwargs: dict = {"batch_size": 4}
+        transcribe_kwargs: dict = {"batch_size": resources.batch_size()}
         if lang:
             transcribe_kwargs["language"] = lang
         result = model.transcribe(audio, **transcribe_kwargs)
@@ -952,6 +969,8 @@ def align(
         print("[whisperx] Mapping to user lyrics (global DP + matched-anchor bounds)...")
         fragments = _map_asr_words_to_lyrics(asr_words, lyric_lines, audio_duration, lang=detected_lang)
         fragments = _repair_with_mms_fa(fragments, wav_path, audio_duration)
+        # A repaired line is placed on its own, so restore the order.
+        _enforce_global_monotonicity(fragments, audio_duration)
 
         with open(output_json, "w", encoding="utf-8") as f:
             json.dump({"fragments": fragments}, f, indent=2, ensure_ascii=False)
@@ -1096,6 +1115,7 @@ def parse_alignment_json(json_path: str) -> List[dict]:
                 "end":   float(frag.get("end",   0)),
                 "text":  text,
                 "words": frag.get("words", []),
+                "doubtful": bool(frag.get("suspicious")),
             })
         return result
     except Exception as e:

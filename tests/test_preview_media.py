@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 import app  # noqa: E402
+import previews  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 client = TestClient(app.app)
@@ -24,14 +25,14 @@ def _jpeg(color=(40, 80, 160), size=(640, 360)) -> bytes:
 
 @pytest.fixture
 def preview_env(tmp_path, monkeypatch):
-    monkeypatch.setattr(app, "PREVIEW_DIR", tmp_path)
-    monkeypatch.setattr(app, "_preview_locks", {})
-    monkeypatch.setattr(app, "_preview_waiting", 0)
-    monkeypatch.setattr(app, "_preview_pruned", False)
+    monkeypatch.setattr(previews, "PREVIEW_DIR", tmp_path)
+    monkeypatch.setattr(previews, "_preview_locks", {})
+    monkeypatch.setattr(previews, "_preview_waiting", 0)
+    monkeypatch.setattr(previews, "_preview_pruned", False)
     bg = tmp_path / "_assets" / "sample_bg.jpg"
     bg.parent.mkdir(parents=True)
     bg.write_bytes(b"img")
-    monkeypatch.setattr(app, "_preview_assets", lambda: bg)
+    monkeypatch.setattr(previews, "_preview_assets", lambda: bg)
     return tmp_path
 
 
@@ -87,7 +88,7 @@ def test_upload_rejects_non_images_and_oversized_files(preview_env, monkeypatch)
                       files={"file": ("notes.txt", b"hello", "text/plain")})
     assert bad.status_code == 400
 
-    monkeypatch.setattr(app, "_PREVIEW_MEDIA_MAX", 100)
+    monkeypatch.setattr(previews, "_PREVIEW_MEDIA_MAX", 100)
     huge = client.post("/api/style_preview/media",
                        files={"file": ("big.jpg", b"x" * 200, "image/jpeg")})
     assert huge.status_code == 413
@@ -115,7 +116,7 @@ def test_unknown_media_hash_is_rejected(preview_env, rendered):
 
 
 def test_media_pruning_keeps_the_newest(preview_env, monkeypatch):
-    monkeypatch.setattr(app, "_PREVIEW_MEDIA_FILES", 2)
+    monkeypatch.setattr(previews, "_PREVIEW_MEDIA_FILES", 2)
     media = preview_env / "_media"
     media.mkdir()
     for index in range(4):
@@ -123,6 +124,6 @@ def test_media_pruning_keeps_the_newest(preview_env, monkeypatch):
         path.write_bytes(b"jpg")
         os.utime(path, (1_000 + index, 1_000 + index))
 
-    app._prune_style_previews(now=2_000)
+    previews._prune_style_previews(now=2_000)
 
     assert {path.name for path in media.glob("*.jpg")} == {"000000000002.jpg", "000000000003.jpg"}

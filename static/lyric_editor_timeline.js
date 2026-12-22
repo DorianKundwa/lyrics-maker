@@ -336,12 +336,12 @@
 
     e.preventDefault();
     LE.select(hit.i);
-    LE.pushUndo();
 
     const seg = LE.segments[hit.i];
     drag = {
       type:       hit.type,
       i:          hit.i,
+      before:     LE._snap(),
       startX:     x,
       startY:     y,
       origStart:  seg.start,
@@ -415,10 +415,12 @@
       return;
     }
     if (!drag) return;
-    const wasScrub = drag.type === 'scrub';
+    const { type, before } = drag;
     canvas.style.cursor = 'default';
     drag = null;
-    if (wasScrub) return;
+    // A click that moved nothing is not an edit: no undo step, redo kept.
+    if (type === 'scrub' || before === LE._snap()) return;
+    LE.pushUndo(before);
     LE.notify();
     if (typeof LE_Actions !== 'undefined') LE_Actions.scheduleAutoSave();
   }

@@ -60,8 +60,9 @@
       return JSON.stringify(this.segments);
     },
 
-    pushUndo() {
-      this._undoStack.push(this._snap());
+    /** `before` lets a drag record the state it started from, once it changed. */
+    pushUndo(before) {
+      this._undoStack.push(before ?? this._snap());
       if (this._undoStack.length > MAX_UNDO) this._undoStack.shift();
       this._redoStack = [];
       this._syncUndoBtns();
@@ -103,7 +104,46 @@
     onChange(fn) { this._changeListeners.push(fn); },
 
     /** Broadcast segment changes to all listeners */
-    notify() { this._changeListeners.forEach(fn => fn(this.segments)); },
+    notify() {
+      this.segments.forEach(s => this.rebaseWords(s));
+      this._changeListeners.forEach(fn => fn(this.segments));
+    },
+
+    // ── Word Timings ─────────────────────────────────────────────────────────
+
+    /**
+     * Move a segment's words onto its current start/end.
+     *
+     * `orig_start`/`orig_end` record the span the word times belong to. Once the
+     * words are mapped they are updated too, so neither the preview nor the
+     * renderer (which does the same mapping) applies an edit twice.
+     */
+    rebaseWords(s) {
+      const from = +(s.orig_start ?? s.start);
+      const to = +(s.orig_end ?? s.end);
+      const moved = from !== s.start || to !== s.end;
+      if (moved && Array.isArray(s.words) && to > from && s.end > s.start) {
+        const scale = (s.end - s.start) / (to - from);
+        const map = t => this._clamp(s.start + (t - from) * scale, s.start, s.end);
+        s.words = s.words.map(w =>
+          (typeof w.start === 'number' && typeof w.end === 'number')
+            ? { ...w, start: map(w.start), end: map(w.end) }
+            : w);
+      }
+      s.orig_start = s.start;
+      s.orig_end = s.end;
+    },
+
+    _clamp(t, low, high) {
+      return +Math.min(high, Math.max(low, t)).toFixed(3);
+    },
+
+    /** True when the word timings still spell the (possibly edited) line. */
+    wordsMatchText(s) {
+      if (!Array.isArray(s.words) || !s.words.length) return false;
+      const plain = v => String(v || '').replace(/\s+/g, '');
+      return plain(s.words.map(w => w.word || w.text || '').join('')) === plain(s.text);
+    },
 
     /** Register a listener called with (index) on row selection */
     onSelect(fn) { this._selectListeners.push(fn); },
@@ -149,31 +189,45 @@
       const seg = this.segments[i];
       if (!seg) return;
       const mid = (seg.start + seg.end) / 2;
-      const splitAt = (atTime > seg.start + 0.1 && atTime < seg.end - 0.1) ? atTime : mid;
+      const splitAt = +((atTime > seg.start + 0.1 && atTime < seg.end - 0.1) ? atTime : mid).toFixed(2);
       if (splitAt <= seg.start + 0.05 || splitAt >= seg.end - 0.05) return;
 
       this.pushUndo();
+      this.rebaseWords(seg);
       const words = String(seg.text || '').trim().split(/\s+/).filter(Boolean);
-      const ratio = (splitAt - seg.start) / Math.max(0.01, seg.end - seg.start);
-      const cut = Math.max(1, Math.min(words.length - 1, Math.round(words.length * ratio)));
+      const timed = this.wordsMatchText(seg) && seg.words.length === words.length;
+      // With word timings the text is cut where the voice is; without them the
+      // words are shared out in proportion to the time on each side.
+      const before = timed
+        ? seg.words.filter(w => (w.start + w.end) / 2 < splitAt).length
+        : Math.round(words.length * (splitAt - seg.start) / Math.max(0.01, seg.end - seg.start));
+      const cut = Math.max(1, Math.min(words.length - 1, before));
       const textA = words.length > 1 ? words.slice(0, cut).join(' ') : seg.text;
       const textB = words.length > 1 ? words.slice(cut).join(' ') : seg.text;
 
-      const origEnd = seg.end;
-      seg.end = +splitAt.toFixed(2);
-      seg.text = textA;
-      if (Array.isArray(seg.words)) {
-        seg.words = seg.words.filter(w => (w.start ?? 0) < splitAt);
-      }
+      const fit = (list, low, high) => list.map(w =>
+        ({ ...w, start: this._clamp(w.start, low, high), end: this._clamp(w.end, low, high) }));
+      const splitWords = timed && words.length > 1;
 
       const segB = {
         index: i + 1,
-        start: +splitAt.toFixed(2),
-        end: origEnd,
+        start: splitAt,
+        end: seg.end,
+        orig_start: splitAt,
+        orig_end: seg.end,
         text: textB,
+        words: splitWords ? fit(seg.words.slice(cut), splitAt, seg.end) : [],
         x_offset: seg.x_offset || 0,
         y_offset: seg.y_offset || 0,
       };
+      if (seg.outro) segB.outro = true;
+
+      seg.words = splitWords ? fit(seg.words.slice(0, cut), seg.start, splitAt) : [];
+      seg.end = splitAt;
+      seg.orig_start = seg.start;
+      seg.orig_end = splitAt;
+      seg.text = textA;
+
       this.segments.splice(i + 1, 0, segB);
       this._reindex();
       this.notify();
@@ -186,11 +240,15 @@
       const a = this.segments[i];
       const b = this.segments[i + 1];
       this.pushUndo();
+      this.rebaseWords(a);
+      this.rebaseWords(b);
+      const timed = this.wordsMatchText(a) && this.wordsMatchText(b);
+      a.words = timed ? a.words.concat(b.words) : [];
       a.end = Math.max(a.end, b.end);
+      a.orig_start = a.start;
+      a.orig_end = a.end;
       a.text = [a.text, b.text].filter(Boolean).join(' ').trim();
-      if (Array.isArray(a.words) && Array.isArray(b.words)) {
-        a.words = a.words.concat(b.words);
-      }
+      if (!b.outro) delete a.outro;
       this.segments.splice(i + 1, 1);
       this._reindex();
       this.notify();
@@ -201,16 +259,11 @@
     shiftAll(deltaSecs) {
       if (!deltaSecs || !this.segments.length) return;
       this.pushUndo();
+      // notify() carries the words along with their lines.
       this.segments.forEach(s => {
         const dur = Math.max(0.05, s.end - s.start);
         s.start = Math.max(0, +(s.start + deltaSecs).toFixed(2));
         s.end = +(s.start + dur).toFixed(2);
-        if (Array.isArray(s.words)) {
-          s.words.forEach(w => {
-            if (typeof w.start === 'number') w.start = Math.max(0, +(w.start + deltaSecs).toFixed(2));
-            if (typeof w.end === 'number') w.end = Math.max(0, +(w.end + deltaSecs).toFixed(2));
-          });
-        }
       });
       this.notify();
       this._autoSave();
