@@ -1020,7 +1020,8 @@ def rerender_lyrics_video(
         lyric_style=lyric_style,
         style_options=style_options,
     )
-    ass_path = work_dir / "_corrected.ass"
+    # Named after the video: a re-render and a restyle may run at the same time.
+    ass_path = work_dir / f"_{Path(output_path).stem}.ass"
     ass_path.write_text(ass_content, encoding="utf-8")
 
     ass_escaped = _ass_escape_path(str(ass_path))

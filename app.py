@@ -140,6 +140,41 @@ RERENDER_RETENTION_SECONDS = OUTPUT_RETENTION_SECONDS
 _rerender_jobs: dict[str, dict] = {}
 
 
+_RERENDER_STORE_NAME = "_rerender_store.json"
+
+
+def _persist_rerender_jobs() -> None:
+    """Save re-render records so their downloads survive a restart."""
+    try:
+        with _persist_lock:
+            path = ALIGN_DIR / _RERENDER_STORE_NAME
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(_rerender_jobs, default=str), encoding="utf-8")
+            tmp.replace(path)
+    except Exception:
+        import traceback
+        traceback.print_exc()
+
+
+def _load_rerender_store() -> None:
+    try:
+        stored = json.loads((ALIGN_DIR / _RERENDER_STORE_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if not isinstance(stored, dict):
+        return
+    for rerender_id, record in stored.items():
+        if not isinstance(record, dict):
+            continue
+        if record.get("status") in ("queued", "running"):
+            record.update(
+                status="error", step="Interrupted",
+                error="Lyrics Video Maker stopped during this render. Start it again.",
+                finished_at=time.time(),
+            )
+        _rerender_jobs.setdefault(rerender_id, record)
+
+
 def _job_input_paths(job: dict) -> dict[str, Path]:
     params = job.get("params") or {}
     paths: dict[str, Path] = {}
@@ -229,6 +264,7 @@ def _load_jobs_store() -> None:
 
 
 _load_jobs_store()
+_load_rerender_store()
 
 
 def _save_jobs_store() -> None:
@@ -688,15 +724,26 @@ def _cleanup_old_alignments() -> None:
         entries = list(ALIGN_DIR.iterdir())
     except OSError:
         entries = []
+    keep = {JOBS_STORE.name, SETTINGS_STORE.name, _RERENDER_STORE_NAME}
+    aged: list[tuple[str, Path]] = []
+    newest: dict[str, float] = {}
+    # A job's files live or die together: an old original must not be removed
+    # while a newer corrected copy still needs it.
     for entry in entries:
-        if entry.name == JOBS_STORE.name:
+        if entry.name in keep:
             continue
         job_id = entry.name.split("_alignment", 1)[0] if entry.is_file() else entry.name
+        try:
+            newest[job_id] = max(newest.get(job_id, 0.0), entry.stat().st_mtime)
+        except OSError:
+            continue
+        aged.append((job_id, entry))
+    for job_id, entry in aged:
         if _jobs.get(job_id, {}).get("status") in ("queued", "running"):
             continue
+        if now - newest[job_id] <= ALIGNMENT_RETENTION_SECONDS:
+            continue
         try:
-            if now - entry.stat().st_mtime <= ALIGNMENT_RETENTION_SECONDS:
-                continue
             if entry.is_dir():
                 shutil.rmtree(entry, ignore_errors=True)
             else:
@@ -1758,11 +1805,14 @@ def download_all(job_id: str):
         if p.exists():
             existing_files.append((p.name, p))
 
-    # Also include corrected video if re-rendered
+    # Also include re-rendered and restyled videos, unless unfinished or failed.
     out_dir = OUTPUT_DIR / job_id
-    corrected = out_dir / "lyrics_video_corrected.mp4"
-    if corrected.exists() and not any(name == corrected.name for name, _ in existing_files):
-        existing_files.append((corrected.name, corrected))
+    for suffix, name in (("rr", "lyrics_video_corrected.mp4"), ("rs", "lyrics_video_restyled.mp4")):
+        state = (_rerender_jobs.get(f"{job_id}_{suffix}") or {}).get("status")
+        extra = out_dir / name
+        if (state not in ("queued", "running", "error") and extra.exists()
+                and not any(existing == name for existing, _ in existing_files)):
+            existing_files.append((name, extra))
 
     if not existing_files:
         return JSONResponse(
@@ -2203,6 +2253,7 @@ async def start_rerender(job_id: str, background_tasks: BackgroundTasks):
     _rerender_jobs[rerender_id] = {
         "status": "queued", "step": "Queued", "progress": 0, "error": None,
     }
+    _persist_rerender_jobs()
     background_tasks.add_task(_run_rerender, rerender_id, align_data)
     return {"rerender_id": rerender_id}
 
@@ -2324,6 +2375,7 @@ async def restyle_jobs(request: Request, background_tasks: BackgroundTasks):
         )
         queued.append(job_id)
 
+    _persist_rerender_jobs()
     if not queued:
         return JSONResponse(
             {"error": "Nothing to restyle.", "queued": [], "skipped": skipped},
@@ -2407,3 +2459,5 @@ async def _run_rerender(rerender_id: str, align_data: dict,
         job.update(
             status="error", step="Failed", error=str(exc), finished_at=time.time()
         )
+    finally:
+        _persist_rerender_jobs()

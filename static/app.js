@@ -157,7 +157,7 @@ const STYLE_LABELS = {
   classic: 'Classic', karaoke_bar: 'Karaoke Bar', cinematic: 'Cinematic',
   minimal: 'Minimal', bold: 'Bold Pop', neon: 'Neon Glow',
   two_line: 'Two-Line', full_lyrics: 'Full Lyrics', word_pop: 'Word Pop',
-  stacked: 'Stacked', quote: 'Quote Card', vhs: 'VHS',
+  stacked: 'Stacked', quote: 'Quote Card', vhs: 'VHS', custom: 'Custom',
 };
 
 function renderJobs(jobs) {
@@ -402,6 +402,8 @@ async function onResumeJob(jobId) {
     // Move the resumed job into the active render flow.
     hideResults();
     hideError();
+    btnResume.style.display = 'none';
+    resumeJobId = null;
     currentJobId = jobId;
     pollActive = true;
     btnCancel.style.display = 'block';
@@ -1166,7 +1168,7 @@ function stopPolling(message, resumeId = null, resumable = false) {
     resumeJobId = null;
     btnResume.style.display = 'none';
   }
-  showError(message, resumable);
+  showError(message);
 }
 
 async function pollStatus(jobId, token = ++_watchToken) {
@@ -1859,17 +1861,10 @@ document.getElementById('background')?.addEventListener('change', async event =>
 
 loadStyles();
 
-function showError(msg, resumable = false) {
+function showError(msg) {
   progressPanel.classList.remove('visible');
   errorBanner.textContent = '⚠ ' + msg;
   errorBanner.classList.add('visible');
-  if (resumable) {
-    resumeJobId = null; // keep previous behavior: resume button is wired by onResumeJob, not here
-    btnResume.style.display = 'none';
-  } else {
-    btnResume.style.display = 'none';
-    resumeJobId = null;
-  }
   btnProcess.disabled = false;
   btnProcess.textContent = '⚡ Generate Lyrics Video, Instrumental & Thumbnail';
   spinner.style.display = '';

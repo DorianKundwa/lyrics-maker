@@ -127,6 +127,13 @@
       if (!_pollActive) break;
       try {
         const res  = await fetch(`/rerender_status/${_rerenderJobId}`);
+        if (res.status === 404) {
+          _pollActive = false;
+          _setRerenderProgress(0, '⚠ The server no longer knows this re-render. Start it again.');
+          const btn = document.getElementById('leRerender');
+          if (btn) btn.disabled = false;
+          return;
+        }
         const data = await res.json();
 
         _setRerenderProgress(data.progress || 0, data.step || 'Working…');
